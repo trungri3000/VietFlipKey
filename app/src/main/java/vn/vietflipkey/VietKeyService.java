@@ -41,6 +41,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     private static final String TAG = "VietFlipKey";
     private static final int ANIM_IN_MS = 140;
+    private static final int ANIM_FAST_MS = 90;
     // Khớp với tốc độ Sogou trượt xuống để không lộ Sogou bên dưới
     private static final int ANIM_OUT_MS = 260;
 
@@ -70,6 +71,12 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private boolean pausedUntilImeCloses = false;
     /** Sau khi bấm Xong, chờ Sogou đóng hẳn, không bật lại bàn phím trong lúc Sogou đang trượt xuống. */
     private long suppressUntil = 0;
+
+    /** Ô nhập đã từng nằm phía trên bàn phím (app có đẩy lên) - dùng để phát hiện Sogou vừa đóng. */
+    private boolean fieldWasAbove = false;
+    private boolean quickPending = false;
+    private final Rect tmpRect = new Rect();
+    private final Runnable quickCheck = this::quickCheck;
 
     private final Runnable sync = this::sync;
     private final Runnable poll = new Runnable() {
@@ -115,13 +122,52 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         int type = e.getEventType();
         boolean windowEvent = type == AccessibilityEvent.TYPE_WINDOWS_CHANGED
                 || type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED;
+        if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
+                || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
+            // Bố cục app thay đổi: kiểm tra nhanh xem Sogou đã đóng chưa (ô nhập tụt xuống)
+            if (panel != null && !quickPending) {
+                quickPending = true;
+                handler.postDelayed(quickCheck, 30);
+            }
+            if (panel != null || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return;
+        }
+        if (type == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            AccessibilityNodeInfo src = e.getSource();
+            if (src != null && src.isEditable()) {   // chạm lại ô nhập: mở lại VietFlip
+                pausedUntilImeCloses = false;
+                suppressUntil = 0;
+            }
+        }
         if (panel != null) {
-            // Đang gõ: bỏ qua sự kiện do chính việc điền chữ sinh ra, chỉ theo dõi Sogou/ô nhập
+            // Đang gõ: chỉ theo dõi Sogou bật/tắt và ô nhập đổi
             if (!windowEvent && type != AccessibilityEvent.TYPE_VIEW_FOCUSED) return;
         }
         handler.removeCallbacks(sync);
         if (windowEvent) handler.post(sync);          // Sogou bật/tắt: phản ứng ngay
         else handler.postDelayed(sync, 40);
+    }
+
+    /** Phát hiện Sogou đã đóng ngay khi ô nhập tụt xuống, không chờ hệ thống báo cửa sổ đóng. */
+    private void quickCheck() {
+        quickPending = false;
+        if (panel == null || target == null || panelLp == null) return;
+        try {
+            if (!target.refresh() || !target.isFocused()) { closedByApp(); return; }
+            target.getBoundsInScreen(tmpRect);
+        } catch (Exception e) { return; }
+        int top = panelLp.y;
+        if (tmpRect.bottom <= top + dp(4)) {
+            fieldWasAbove = true;
+        } else if (fieldWasAbove && tmpRect.top >= top - dp(4)) {
+            closedByApp();
+        }
+    }
+
+    /** Sogou đã đóng (app tự đóng, vuốt Back...): ẩn ngay, không trượt chậm, không bật lại. */
+    private void closedByApp() {
+        Log.i(TAG, "keyboard closed by app -> hide fast");
+        pausedUntilImeCloses = true;
+        hidePanel(ANIM_FAST_MS);
     }
 
     // ---------------- đồng bộ với Sogou ----------------
@@ -165,6 +211,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     /** Ô nhập mới (hoặc mở lại): lấy chữ đang có làm gốc. */
     private void startEditing(AccessibilityNodeInfo f) {
         target = f;
+        fieldWasAbove = false;
         CharSequence t = f.getText();
         baseText = (t == null || f.isShowingHintText()) ? "" : t.toString();
         directOk = true;
@@ -287,6 +334,21 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         Rect r = panelBounds(ime);
         WindowManager.LayoutParams lp = params(r);
 
+        if (panel == null && cachedPanel != null && cachedPanel.getParent() != null) {
+            // Bàn phím cũ đang trượt xuống: kéo nó lên lại, không tạo bàn phím thứ hai
+            KeyboardPanel p = cachedPanel;
+            p.animate().cancel();
+            panel = p;
+            lp.type = panelLp != null ? panelLp.type : lp.type;
+            panelLp = lp;
+            try { wm.updateViewLayout(p, lp); } catch (Exception ignored) {}
+            p.setAlpha(1f);
+            p.animate().translationY(0).setDuration(ANIM_IN_MS)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+            handler.removeCallbacks(poll);
+            handler.postDelayed(poll, 1000);
+            return;
+        }
         if (panel == null) {
             KeyboardPanel p;
             if (cachedPanel != null && cachedPanel.getParent() == null) {
@@ -302,6 +364,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             p.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
             p.setVietnamese(engine.isVietnamese());
             p.animate().cancel();
+            p.setAlpha(1f);
             p.setTranslationY(r.height());
             if (!add(p, lp)) return;
             panel = p;
@@ -323,21 +386,29 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         try { wm.updateViewLayout(panel, lp); } catch (Exception ignored) {}
     }
 
-    /** Ẩn bàn phím; animate = trượt xuống cho mượt rồi mới gỡ cửa sổ. */
+    /** Ẩn bàn phím; animate = trượt xuống cùng nhịp với Sogou. */
     private void hidePanel(boolean animate) {
+        hidePanel(animate ? ANIM_OUT_MS : 0);
+    }
+
+    private void hidePanel(int durationMs) {
         handler.removeCallbacks(poll);
+        handler.removeCallbacks(quickCheck);
+        quickPending = false;
         final KeyboardPanel p = panel;
         final WindowManager w = wm;
         panel = null;
-        panelLp = null;
         target = null;
         if (p == null || w == null) return;
         p.animate().cancel();
-        if (!animate || p.getHeight() == 0) {
+        if (durationMs <= 0 || p.getHeight() == 0) {
             try { w.removeViewImmediate(p); } catch (Exception ignored) {}
             return;
         }
-        p.animate().translationY(p.getHeight()).setDuration(ANIM_OUT_MS)
+        boolean fast = durationMs <= ANIM_FAST_MS;
+        p.animate().translationY(fast ? p.getHeight() * 0.35f : p.getHeight())
+                .alpha(fast ? 0f : 1f)
+                .setDuration(durationMs)
                 .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
                 .withEndAction(() -> {
                     if (panel != p) {
