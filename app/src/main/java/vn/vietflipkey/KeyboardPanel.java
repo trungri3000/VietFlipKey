@@ -62,9 +62,14 @@ public final class KeyboardPanel extends LinearLayout {
     private String methodLabel = "Telex";
     private boolean vietnamese = true;
 
-    public KeyboardPanel(Context ctx, Listener l) {
+    /** Cỡ chữ phím (px), tính theo chiều cao bàn phím để vừa màn hình ngoài như Sogou. */
+    private final float keyTextPx;
+
+    public KeyboardPanel(Context ctx, Listener l, int panelHeightPx) {
         super(ctx);
         listener = l;
+        float rowH = Math.max(1, (panelHeightPx - dp(48)) / 5f);
+        keyTextPx = rowH * 0.42f;
         setOrientation(VERTICAL);
         setBackgroundColor(BG);
         int p = dp(4);
@@ -215,7 +220,7 @@ public final class KeyboardPanel extends LinearLayout {
         t.setText(label);
         t.setTextColor(Color.WHITE);
         t.setGravity(Gravity.CENTER);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, label.length() > 2 ? 13 : 18);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, label.length() > 2 ? keyTextPx * 0.7f : keyTextPx);
         t.setTypeface(Typeface.DEFAULT);
         t.setIncludeFontPadding(false);
         GradientDrawable bg = new GradientDrawable();
@@ -234,6 +239,7 @@ public final class KeyboardPanel extends LinearLayout {
     private TextView smallButton(Context ctx, String label, View.OnClickListener click) {
         TextView t = key(label, KEY_SPECIAL, click);
         t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        t.setMinWidth(0);
         return t;
     }
 

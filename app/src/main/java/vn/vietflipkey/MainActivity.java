@@ -59,6 +59,12 @@ public class MainActivity extends Activity {
         root.addView(open);
         root.addView(text("Tìm \"VietFlipKey\" trong danh sách (thường nằm ở mục Ứng dụng đã tải xuống) và bật lên.", 13));
 
+        Button overlay = new Button(this);
+        overlay.setText("Cho phép hiển thị trên ứng dụng khác (dự phòng)");
+        overlay.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                android.net.Uri.parse("package:" + getPackageName()))));
+        root.addView(overlay);
+
         section("Kiểu gõ");
         RadioGroup method = new RadioGroup(this);
         RadioButton telex = radio("Telex (aa → â, s → sắc...)", 1);

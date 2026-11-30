@@ -24,8 +24,8 @@ public final class Prefs {
     public static int method(Context c) { return get(c).getInt(METHOD, VietEngine.TELEX); }
     public static boolean coverOnly(Context c) { return get(c).getBoolean(COVER_ONLY, true); }
     public static boolean hideSysIme(Context c) { return get(c).getBoolean(HIDE_SYS_IME, true); }
-    public static boolean autoOpen(Context c) { return get(c).getBoolean(AUTO_OPEN, false); }
-    public static int heightPct(Context c) { return get(c).getInt(HEIGHT_PCT, 50); }
+    public static boolean autoOpen(Context c) { return get(c).getBoolean(AUTO_OPEN, true); }
+    public static int heightPct(Context c) { return get(c).getInt(HEIGHT_PCT, 55); }
     public static boolean forceIme(Context c) { return get(c).getBoolean(FORCE_IME, false); }
     public static String forceImeId(Context c) {
         return get(c).getString(FORCE_IME_ID, "com.vng.inputmethod.labankey/.LatinIME");

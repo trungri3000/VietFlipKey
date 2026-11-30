@@ -13,6 +13,7 @@ import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.provider.Settings;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.Display;
@@ -108,6 +109,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             return;
         }
         int display = displayOf(f);
+        Log.i(TAG, "focus in " + f.getPackageName() + " display=" + display + " allowed=" + displayAllowed(display));
         if (!displayAllowed(display)) {
             hideBubble();
             restoreSysIme();
@@ -115,8 +117,11 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         }
         target = f;
         maybeForceIme(f);
-        if (Prefs.hideSysIme(this)) hideSysIme();
-        if (!ensureOverlay(display)) return;
+        if (!ensureOverlay(display)) {
+            Log.e(TAG, "ensureOverlay failed for display " + display);
+            restoreSysIme();
+            return;
+        }
         if (Prefs.autoOpen(this) && !f.equals(dismissedFor)) openPanel();
         else showBubble();
     }
@@ -232,11 +237,14 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 return false;
             });
         }
-        if (!bubble.isAttachedToWindow()) safeAdd(bubble, bubbleLp);
+        if (bubble.getParent() == null) {
+            if (safeAdd(bubble, bubbleLp)) { if (Prefs.hideSysIme(this)) hideSysIme(); }
+            else restoreSysIme();
+        }
     }
 
     private void hideBubble() {
-        if (bubble != null && bubble.isAttachedToWindow()) safeRemove(bubble);
+        if (bubble != null && bubble.getParent() != null) safeRemove(bubble);
     }
 
     private void openPanel() {
@@ -252,14 +260,18 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         hideBubble();
         hideSysIme();
 
-        panel = new KeyboardPanel(wctx, this);
-        panel.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
-        panel.setVietnamese(true);
         Point s = displaySize();
         int h = Math.max(dp(220), s.y * Prefs.heightPct(this) / 100);
+        panel = new KeyboardPanel(wctx, this, h);
+        panel.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
+        panel.setVietnamese(true);
         WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.MATCH_PARENT, h);
         lp.gravity = Gravity.BOTTOM;
-        safeAdd(panel, lp);
+        if (!safeAdd(panel, lp)) {
+            panel = null;
+            restoreSysIme();
+            return;
+        }
         panel.setPreview("");
     }
 
@@ -292,8 +304,30 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         return p;
     }
 
-    private void safeAdd(View v, WindowManager.LayoutParams lp) {
-        try { wm.addView(v, lp); } catch (Exception ex) { Log.e(TAG, "addView", ex); }
+    /** Thêm cửa sổ nổi; nếu HyperOS chặn kiểu cửa sổ trợ năng thì thử kiểu "hiển thị trên ứng dụng khác". */
+    private boolean safeAdd(View v, WindowManager.LayoutParams lp) {
+        try {
+            wm.addView(v, lp);
+            Log.i(TAG, "addView OK type=" + lp.type + " display=" + overlayDisplay + " size=" + lp.width + "x" + lp.height);
+            return true;
+        } catch (Exception ex) {
+            Log.e(TAG, "addView failed type=" + lp.type, ex);
+        }
+        if (lp.type != WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && Settings.canDrawOverlays(this)) {
+            try {
+                Display d = getSystemService(DisplayManager.class).getDisplay(overlayDisplay);
+                Context c = createWindowContext(d, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
+                lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
+                c.getSystemService(WindowManager.class).addView(v, lp);
+                wm = c.getSystemService(WindowManager.class);
+                Log.i(TAG, "addView OK with APPLICATION_OVERLAY");
+                return true;
+            } catch (Exception ex) {
+                Log.e(TAG, "addView APPLICATION_OVERLAY failed", ex);
+            }
+        }
+        toast("VietFlipKey không hiện được bàn phím trên màn hình này. Hãy gửi log cho người hỗ trợ.");
+        return false;
     }
 
     private void safeUpdate(View v, WindowManager.LayoutParams lp) {
@@ -306,8 +340,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     private void removeAll() {
         if (wm != null) {
-            if (bubble != null && bubble.isAttachedToWindow()) safeRemove(bubble);
-            if (panel != null && panel.isAttachedToWindow()) safeRemove(panel);
+            if (bubble != null && bubble.getParent() != null) safeRemove(bubble);
+            if (panel != null && panel.getParent() != null) safeRemove(panel);
         }
         bubble = null;
         panel = null;
