@@ -16,6 +16,7 @@ public final class Prefs {
     public static final String HAPTIC = "haptic";              // rung khi gõ
     public static final String NUMBER_ROW = "number_row";      // hiện hàng số
     public static final String MODERN_TONE = "modern_tone";    // bỏ dấu kiểu mới: hoà, khoẻ, thuỷ
+    public static final String GIPHY_KEY = "giphy_key";        // API key GIPHY của người dùng
 
     // Các khoá cũ (giữ để không lỗi khi nâng cấp)
     public static final String HIDE_SYS_IME = "hide_sys_ime";
@@ -40,6 +41,7 @@ public final class Prefs {
     public static boolean haptic(Context c) { return get(c).getBoolean(HAPTIC, true); }
     public static boolean numberRow(Context c) { return get(c).getBoolean(NUMBER_ROW, true); }
     public static boolean modernTone(Context c) { return get(c).getBoolean(MODERN_TONE, false); }
+    public static String giphyKey(Context c) { return get(c).getString(GIPHY_KEY, "").trim(); }
 
     public static boolean hideSysIme(Context c) { return get(c).getBoolean(HIDE_SYS_IME, true); }
     public static boolean autoOpen(Context c) { return get(c).getBoolean(AUTO_OPEN, true); }

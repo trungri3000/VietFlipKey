@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">VietFlipKey</string>
     <string name="service_name">VietFlipKey - Bàn phím tiếng Việt màn hình ngoài</string>
-    <string name="service_desc">Hiện nút "Vi" khi bạn chạm vào ô nhập chữ ở màn hình ngoài. Bấm nút để mở bàn phím tiếng Việt (Telex/VNI) và điền chữ thẳng vào ô nhập. Ứng dụng không có quyền Internet và không gửi dữ liệu đi đâu.</string>
+    <string name="service_desc">Hiện nút "Vi" khi bạn chạm vào ô nhập chữ ở màn hình ngoài. Bấm nút để mở bàn phím tiếng Việt (Telex/VNI) và điền chữ thẳng vào ô nhập. Ứng dụng chỉ dùng mạng để tải GIF từ GIPHY khi bạn mở thẻ GIF, không gửi chữ bạn gõ đi đâu.</string>
 </resources>

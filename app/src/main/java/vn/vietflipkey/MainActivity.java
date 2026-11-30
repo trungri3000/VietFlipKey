@@ -143,8 +143,12 @@ public class MainActivity extends AppCompatActivity {
         g4.addView(row("🎤", "#FEF7E0", "Nhập bằng giọng nói",
                 mic ? "Đã cấp quyền micro - bấm 🎤 trên bàn phím" : "Chạm để cấp quyền micro",
                 null, v -> { if (!checkMic()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, REQ_MIC); }));
-        g4.addView(row("🎞️", "#F3E8FD", "GIF riêng của VietFlip",
-                "16 GIF có sẵn, không cần mạng. Chạm để dán, nhấn giữ để gửi bằng chia sẻ", null, null));
+        String key = Prefs.giphyKey(this);
+        g4.addView(row("🎞️", "#F3E8FD", "Thư viện GIF (GIPHY)",
+                key.isEmpty() ? "Chưa có API key - chạm để nhập (miễn phí)" : "Đã có API key ••••" + key.substring(Math.max(0, key.length() - 4)),
+                null, v -> editGiphyKey()));
+        g4.addView(row("⭐", "#E6F4EA", "Sticker riêng của VietFlip",
+                "16 sticker có sẵn, không cần mạng (thẻ ⭐ VietFlip trong bảng GIF)", null, null));
 
         section(list, "Nâng cao");
         LinearLayout g5 = group(list);
@@ -165,7 +169,7 @@ public class MainActivity extends AppCompatActivity {
         til.addView(et);
         list.addView(til);
 
-        TextView about = text("VietFlipKey 2.0 · không có quyền Internet, không gửi dữ liệu đi đâu", 12,
+        TextView about = text("VietFlipKey 2.1 · chỉ dùng mạng để tải GIF từ GIPHY, không gửi chữ bạn gõ đi đâu", 12,
                 color(com.google.android.material.R.attr.colorOnSurfaceVariant));
         about.setGravity(Gravity.CENTER);
         about.setPadding(0, dp(20), 0, 0);
@@ -219,6 +223,40 @@ public class MainActivity extends AppCompatActivity {
                     d.dismiss();
                     render();
                 })
+                .show();
+    }
+
+    /** Hộp thoại nhập API key GIPHY, kèm hướng dẫn lấy key miễn phí. */
+    private void editGiphyKey() {
+        TextInputLayout til = new TextInputLayout(this, null,
+                com.google.android.material.R.attr.textInputOutlinedStyle);
+        til.setHint("GIPHY API key");
+        TextInputEditText et = new TextInputEditText(til.getContext());
+        et.setSingleLine(true);
+        et.setText(Prefs.giphyKey(this));
+        til.addView(et);
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setPadding(dp(24), dp(8), dp(24), 0);
+        box.addView(text("1. Mở developers.giphy.com và đăng ký (miễn phí)\n"
+                + "2. Chọn Create an API Key → chọn API → đặt tên bất kỳ\n"
+                + "3. Sao chép key và dán vào ô dưới đây", 14,
+                color(com.google.android.material.R.attr.colorOnSurfaceVariant)));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.topMargin = dp(12);
+        box.addView(til, lp);
+        new MaterialAlertDialogBuilder(this)
+                .setTitle("Thư viện GIF GIPHY")
+                .setView(box)
+                .setPositiveButton("Lưu", (d, w) -> {
+                    CharSequence v = et.getText();
+                    sp.edit().putString(Prefs.GIPHY_KEY, v == null ? "" : v.toString().trim()).apply();
+                    render();
+                })
+                .setNeutralButton("Mở GIPHY", (d, w) -> startActivity(new Intent(Intent.ACTION_VIEW,
+                        Uri.parse("https://developers.giphy.com/dashboard/"))))
+                .setNegativeButton("Huỷ", null)
                 .show();
     }
 

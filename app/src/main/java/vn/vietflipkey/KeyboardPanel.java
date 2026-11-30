@@ -37,6 +37,7 @@ public final class KeyboardPanel extends LinearLayout {
         void onUseSogou();       // micro / GIF: tạm nhường cho Sogou
         void onSettingsChanged();
         void onGif(String asset, boolean share);   // share = gửi bằng chia sẻ thay vì dán
+        void onGifUrl(Giphy.Gif gif, boolean share);
         void onVoiceStart();
         void onVoiceStop();
     }
@@ -96,7 +97,7 @@ public final class KeyboardPanel extends LinearLayout {
     private TextView langBtn;
     private float keyTextPx;
 
-    private enum Mode { LETTERS, SYMBOLS, EMOJI, KAOMOJI, GIF, MENU, SETTINGS, VOICE }
+    private enum Mode { LETTERS, SYMBOLS, EMOJI, KAOMOJI, GIF, GIF_SEARCH, MENU, SETTINGS, VOICE }
     private Mode mode = Mode.LETTERS;
     private boolean shift = false;
     private boolean capsLock = false;
@@ -210,15 +211,16 @@ public final class KeyboardPanel extends LinearLayout {
         if (mode == Mode.SETTINGS) { buildSettings(); return; }
         if (mode == Mode.GIF) { buildGif(); return; }
         if (mode == Mode.VOICE) { buildVoice(); return; }
+        if (mode == Mode.GIF_SEARCH) keyArea.addView(searchRow(), new LayoutParams(LayoutParams.MATCH_PARENT, dp(40)));
         String[][] rows = mode == Mode.SYMBOLS ? SYMBOLS : LETTERS;
-        boolean upper = mode == Mode.LETTERS && (shift || capsLock);
-        int first = (mode == Mode.LETTERS && !numberRow) ? 1 : 0;
+        boolean upper = letterMode() && (shift || capsLock);
+        int first = (mode == Mode.GIF_SEARCH || (mode == Mode.LETTERS && !numberRow)) ? 1 : 0;
         for (int r = first; r < rows.length; r++) {
             LinearLayout row = newRow();
             if (r == 2) row.setPadding(dp(14), 0, dp(14), 0);
             if (r == 3) {
                 TextView sh = key(mode == Mode.SYMBOLS ? "…" : (capsLock ? "⇪" : "⇧"), KEY_SPECIAL, v -> {
-                    if (mode == Mode.SYMBOLS) { listener.onChar('…'); return; }
+                    if (mode == Mode.SYMBOLS) { emitChar('…'); return; }
                     onShift();
                 });
                 if (shift || capsLock) sh.setTextColor(ACCENT);
@@ -229,7 +231,7 @@ public final class KeyboardPanel extends LinearLayout {
                 row.addView(key(label, KEY, v -> {
                     boolean was = shift && !capsLock;
                     if (was) shift = false;
-                    listener.onChar(label.charAt(0));   // dịch vụ có thể bật lại shift (đầu câu)
+                    emitChar(label.charAt(0));   // dịch vụ có thể bật lại shift (đầu câu)
                     if (was && !shift) buildKeys();
                 }), weight(1f));
             }
@@ -281,19 +283,190 @@ public final class KeyboardPanel extends LinearLayout {
         keyArea.addView(bottomRow(), rowParams());
     }
 
-    /** Bảng GIF riêng của VietFlip (vẽ sẵn trong app, không cần mạng). Chạm = dán, giữ = chia sẻ. */
+    // ---------------- GIF (GIPHY + sticker riêng) ----------------
+
+    private static final String[][] GIF_CHIPS = {
+            {"🔥 Thịnh hành", ""}, {"⭐ VietFlip", "@own"}, {"😂 Haha", "haha funny"}, {"❤️ Yêu", "love"},
+            {"😢 Buồn", "sad"}, {"😮 Wow", "wow"}, {"👋 Chào", "hello"}, {"🙏 Cảm ơn", "thank you"},
+            {"👍 OK", "ok"}, {"😡 Giận", "angry"}, {"🎉 Ăn mừng", "celebrate"}, {"😴 Ngủ ngon", "good night"},
+            {"🐱 Mèo", "cat"}, {"🐶 Chó", "dog"}, {"🤔 Suy nghĩ", "thinking"}, {"🙄 Cạn lời", "eye roll"},
+    };
+
+    private static final java.util.concurrent.ExecutorService NET =
+            java.util.concurrent.Executors.newFixedThreadPool(4);
+    private static final android.util.LruCache<String, byte[]> GIF_CACHE =
+            new android.util.LruCache<String, byte[]>(12 * 1024 * 1024) {
+                @Override protected int sizeOf(String k, byte[] v) { return v.length; }
+            };
+    private static final java.util.Map<String, java.util.List<Giphy.Gif>> RESULT_CACHE = new java.util.HashMap<>();
+
+    private final VietEngine searchEngine = new VietEngine();
+    private String gifQuery = "";       // "" = thịnh hành, "@own" = sticker riêng
+    private int gifToken = 0;
+    private LinearLayout gifGrid;
+    private TextView searchView;
+
     private void buildGif() {
         LinearLayout tabs = newRow();
         tabs.addView(tab("😀 Emoji", false, v -> { mode = Mode.EMOJI; buildKeys(); }), weight(1f));
         tabs.addView(tab("(^_^) Kaomoji", false, v -> { mode = Mode.KAOMOJI; buildKeys(); }), weight(1f));
         tabs.addView(tab("GIF", true, v -> {}), weight(1f));
-        keyArea.addView(tabs, new LayoutParams(LayoutParams.MATCH_PARENT, dp(32)));
+        keyArea.addView(tabs, new LayoutParams(LayoutParams.MATCH_PARENT, dp(30)));
+
+        // Ô tìm kiếm
+        TextView search = smallButton(gifQuery.isEmpty() || gifQuery.equals("@own")
+                ? "🔍  Tìm GIF trên GIPHY" : "🔍  " + gifQuery, v -> {
+            searchEngine.reset();
+            searchEngine.setMethod(methodLabel.equals("VNI") ? VietEngine.VNI : VietEngine.TELEX);
+            mode = Mode.GIF_SEARCH;
+            buildKeys();
+        });
+        search.setGravity(Gravity.CENTER_VERTICAL);
+        search.setPadding(dp(12), 0, dp(12), 0);
+        search.setTextColor(TEXT_DIM);
+        LayoutParams slp = new LayoutParams(LayoutParams.MATCH_PARENT, dp(34));
+        slp.setMargins(dp(2), dp(4), dp(2), dp(2));
+        keyArea.addView(search, slp);
+
+        // Nhóm cảm xúc
+        android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(getContext());
+        hs.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = newRow();
+        for (String[] c : GIF_CHIPS) {
+            boolean sel = c[1].equals(gifQuery);
+            TextView chip = smallButton(c[0], v -> { gifQuery = c[1]; buildKeys(); });
+            chip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+            chip.setPadding(dp(10), 0, dp(10), 0);
+            if (sel) { chip.setBackground(keyBackground(ACCENT)); chip.setTextColor(Color.WHITE); }
+            LayoutParams clp = new LayoutParams(LayoutParams.WRAP_CONTENT, dp(30));
+            clp.setMargins(dp(2), dp(2), dp(2), dp(2));
+            chips.addView(chip, clp);
+        }
+        hs.addView(chips);
+        keyArea.addView(hs, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         ScrollView sv = new ScrollView(getContext());
         sv.setOverScrollMode(OVER_SCROLL_NEVER);
         sv.setVerticalScrollBarEnabled(false);
-        LinearLayout grid = new LinearLayout(getContext());
-        grid.setOrientation(VERTICAL);
+        gifGrid = new LinearLayout(getContext());
+        gifGrid.setOrientation(VERTICAL);
+        sv.addView(gifGrid);
+        keyArea.addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f));
+
+        if (gifQuery.equals("@own")) showOwnStickers();
+        else loadGiphy(gifQuery);
+
+        TextView powered = new TextView(getContext());
+        powered.setText(gifQuery.equals("@own") ? "Sticker riêng của VietFlip" : "Powered by GIPHY");
+        powered.setTextColor(TEXT_DIM);
+        powered.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
+        powered.setGravity(Gravity.CENTER);
+        keyArea.addView(powered, new LayoutParams(LayoutParams.MATCH_PARENT, dp(16)));
+        keyArea.addView(bottomRow(), new LayoutParams(LayoutParams.MATCH_PARENT, 0, 0.9f));
+    }
+
+    private void gifMessage(String msg, View.OnClickListener click) {
+        if (gifGrid == null) return;
+        gifGrid.removeAllViews();
+        TextView t = new TextView(getContext());
+        t.setText(msg);
+        t.setTextColor(TEXT_DIM);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        t.setPadding(dp(16), dp(24), dp(16), dp(24));
+        if (click != null) t.setOnClickListener(click);
+        gifGrid.addView(t, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
+    }
+
+    private void loadGiphy(String query) {
+        String key = Prefs.giphyKey(getContext());
+        if (key.isEmpty()) {
+            gifMessage("Chưa có API key GIPHY.\nChạm vào đây để mở cài đặt và dán key (miễn phí).\n\nTrong lúc đó, chọn ⭐ VietFlip để dùng sticker riêng.",
+                    v -> listener.onOpenSettings());
+            return;
+        }
+        java.util.List<Giphy.Gif> cached = RESULT_CACHE.get(query);
+        if (cached != null) { fillGiphy(cached); return; }
+        gifMessage("Đang tải GIF...", null);
+        final int token = ++gifToken;
+        NET.execute(() -> {
+            try {
+                java.util.List<Giphy.Gif> list = Giphy.fetch(key, query, 30);
+                handler.post(() -> {
+                    RESULT_CACHE.put(query, list);
+                    if (token == gifToken && mode == Mode.GIF) {
+                        if (list.isEmpty()) gifMessage("Không tìm thấy GIF nào.", null); else fillGiphy(list);
+                    }
+                });
+            } catch (Exception e) {
+                String msg = e instanceof SecurityException || e instanceof IllegalStateException
+                        ? e.getMessage() : "Không tải được GIF. Kiểm tra kết nối mạng.";
+                handler.post(() -> { if (token == gifToken && mode == Mode.GIF) gifMessage(msg, null); });
+            }
+        });
+    }
+
+    private void fillGiphy(java.util.List<Giphy.Gif> list) {
+        gifGrid.removeAllViews();
+        int cols = 3;
+        int cell = Math.max(dp(64), (getWidth() > 0 ? getWidth() : dp(320)) / cols - dp(6));
+        for (int i = 0; i < list.size(); i += cols) {
+            LinearLayout row = newRow();
+            for (int c = 0; c < cols; c++) {
+                if (i + c >= list.size()) { row.addView(new View(getContext()), new LayoutParams(0, 1, 1f)); continue; }
+                Giphy.Gif g = list.get(i + c);
+                android.widget.ImageView iv = gifCell();
+                iv.setOnClickListener(v -> { tap(v); listener.onGifUrl(g, false); });
+                iv.setOnLongClickListener(v -> { tap(v); listener.onGifUrl(g, true); return true; });
+                LayoutParams lp = new LayoutParams(0, (int) (cell * 0.8f), 1f);
+                lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+                row.addView(iv, lp);
+                loadPreview(iv, g.previewUrl);
+            }
+            gifGrid.addView(row);
+        }
+    }
+
+    private android.widget.ImageView gifCell() {
+        android.widget.ImageView iv = new android.widget.ImageView(getContext());
+        iv.setScaleType(android.widget.ImageView.ScaleType.CENTER_CROP);
+        GradientDrawable ph = new GradientDrawable();
+        ph.setColor(KEY);
+        ph.setCornerRadius(dp(10));
+        iv.setBackground(ph);
+        iv.setClipToOutline(true);
+        return iv;
+    }
+
+    private void loadPreview(android.widget.ImageView iv, String url) {
+        final int token = gifToken;
+        byte[] hit = GIF_CACHE.get(url);
+        if (hit != null) { showGifBytes(iv, hit); return; }
+        NET.execute(() -> {
+            try {
+                byte[] b = Giphy.get(url);
+                GIF_CACHE.put(url, b);
+                handler.post(() -> { if (token == gifToken && iv.isAttachedToWindow()) showGifBytes(iv, b); });
+            } catch (Exception ignored) {}
+        });
+    }
+
+    private void showGifBytes(android.widget.ImageView iv, byte[] b) {
+        try {
+            android.graphics.drawable.Drawable dr = android.graphics.ImageDecoder.decodeDrawable(
+                    android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(b)));
+            iv.setImageDrawable(dr);
+            if (dr instanceof android.graphics.drawable.AnimatedImageDrawable) {
+                android.graphics.drawable.AnimatedImageDrawable a = (android.graphics.drawable.AnimatedImageDrawable) dr;
+                a.start();
+                playing.add(a);
+            }
+        } catch (Exception ignored) {}
+    }
+
+    /** 16 sticker vẽ sẵn trong app (không cần mạng). */
+    private void showOwnStickers() {
+        gifGrid.removeAllViews();
         String[] names;
         try { names = getContext().getAssets().list("gifs"); } catch (Exception e) { names = new String[0]; }
         if (names == null) names = new String[0];
@@ -308,26 +481,54 @@ public final class KeyboardPanel extends LinearLayout {
                 android.widget.ImageView iv = new android.widget.ImageView(getContext());
                 iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
                 iv.setPadding(dp(3), dp(3), dp(3), dp(3));
-                iv.setBackground(keyBackground(Color.TRANSPARENT));
                 try {
                     android.graphics.drawable.Drawable dr = android.graphics.ImageDecoder.decodeDrawable(
                             android.graphics.ImageDecoder.createSource(getContext().getAssets(), asset));
                     iv.setImageDrawable(dr);
                     if (dr instanceof android.graphics.drawable.AnimatedImageDrawable) {
-                        android.graphics.drawable.AnimatedImageDrawable a = (android.graphics.drawable.AnimatedImageDrawable) dr;
-                        a.start();
-                        playing.add(a);
+                        ((android.graphics.drawable.AnimatedImageDrawable) dr).start();
+                        playing.add((android.graphics.drawable.AnimatedImageDrawable) dr);
                     }
                 } catch (Exception ignored) {}
                 iv.setOnClickListener(v -> { tap(v); listener.onGif(asset, false); });
                 iv.setOnLongClickListener(v -> { tap(v); listener.onGif(asset, true); return true; });
                 row.addView(iv, new LayoutParams(0, cell, 1f));
             }
-            grid.addView(row);
+            gifGrid.addView(row);
         }
-        sv.addView(grid);
-        keyArea.addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f));
-        keyArea.addView(bottomRow(), rowParams());
+    }
+
+    /** Dòng hiển thị từ khoá khi đang gõ tìm GIF. */
+    private View searchRow() {
+        LinearLayout r = newRow();
+        r.setGravity(Gravity.CENTER_VERTICAL);
+        searchView = new TextView(getContext());
+        searchView.setTextColor(TEXT);
+        searchView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        searchView.setSingleLine(true);
+        searchView.setEllipsize(android.text.TextUtils.TruncateAt.START);
+        searchView.setPadding(dp(12), 0, dp(12), 0);
+        searchView.setGravity(Gravity.CENTER_VERTICAL);
+        searchView.setBackground(keyBackground(KEY_SPECIAL));
+        LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);
+        lp.setMargins(dp(2), dp(2), dp(2), dp(2));
+        r.addView(searchView, lp);
+        updateSearchRow();
+        return r;
+    }
+
+    private void updateSearchRow() {
+        if (searchView == null) return;
+        String q = searchEngine.getText();
+        searchView.setText(q.isEmpty() ? "🔍  Gõ từ khoá, vd: mèo, haha, love" : "🔍  " + q + "▏");
+        searchView.setTextColor(q.isEmpty() ? TEXT_DIM : TEXT);
+    }
+
+    private void runGifSearch() {
+        String q = searchEngine.getText().trim();
+        gifQuery = q;
+        mode = Mode.GIF;
+        buildKeys();
     }
 
     // ---------------- giọng nói ----------------
@@ -575,8 +776,17 @@ public final class KeyboardPanel extends LinearLayout {
         if (haptic) v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
     }
 
+    private boolean letterMode() { return mode == Mode.LETTERS || mode == Mode.GIF_SEARCH; }
+
     private LinearLayout bottomRow() {
         LinearLayout last = newRow();
+        if (mode == Mode.GIF_SEARCH) {
+            last.addView(key("GIF", KEY_SPECIAL, v -> { mode = Mode.GIF; buildKeys(); }), weight(1.4f));
+            last.addView(key(",", KEY, v -> emitChar(',')), weight(0.8f));
+            last.addView(key("dấu cách", KEY, v -> emitChar(' ')), weight(4.3f));
+            last.addView(key("Tìm", ACCENT, v -> runGifSearch()), weight(1.6f));
+            return last;
+        }
         String sw = mode == Mode.LETTERS ? "?123" : "ABC";
         last.addView(key(sw, KEY_SPECIAL, v -> {
             mode = mode == Mode.LETTERS ? Mode.SYMBOLS : Mode.LETTERS;
@@ -584,12 +794,31 @@ public final class KeyboardPanel extends LinearLayout {
         }), weight(1.4f));
         langBtn = key(vietnamese ? "VI" : "EN", KEY_SPECIAL, v -> listener.onToggleLanguage());
         last.addView(langBtn, weight(1f));
-        last.addView(key(",", KEY, v -> listener.onChar(',')), weight(0.8f));
-        last.addView(key("dấu cách", KEY, v -> listener.onChar(' ')), weight(3.5f));
+        last.addView(key(",", KEY, v -> emitChar(',')), weight(0.8f));
+        last.addView(key("dấu cách", KEY, v -> emitChar(' ')), weight(3.5f));
         if (mode == Mode.EMOJI || mode == Mode.KAOMOJI || mode == Mode.GIF) last.addView(backspaceKey(), weight(1.2f));
-        else last.addView(key(".", KEY, v -> listener.onChar('.')), weight(0.8f));
+        else last.addView(key(".", KEY, v -> emitChar('.')), weight(0.8f));
         last.addView(key("Xong", ACCENT, v -> listener.onDone()), weight(1.6f));
         return last;
+    }
+
+    /** Phím chữ: khi đang tìm GIF thì gõ vào ô tìm kiếm, còn lại gửi vào app. */
+    private void emitChar(char c) {
+        if (mode == Mode.GIF_SEARCH) {
+            searchEngine.type(c);
+            updateSearchRow();
+        } else {
+            listener.onChar(c);
+        }
+    }
+
+    private void emitBackspace() {
+        if (mode == Mode.GIF_SEARCH) {
+            searchEngine.backspace();
+            updateSearchRow();
+        } else {
+            listener.onBackspace();
+        }
     }
 
     private void onShift() {
@@ -608,7 +837,7 @@ public final class KeyboardPanel extends LinearLayout {
         TextView bs = key("⌫", KEY_SPECIAL, null);
         final Runnable[] repeat = new Runnable[1];
         repeat[0] = () -> {
-            listener.onBackspace();
+            emitBackspace();
             handler.postDelayed(repeat[0], 55);
         };
         bs.setOnTouchListener((view, e) -> {
@@ -616,7 +845,7 @@ public final class KeyboardPanel extends LinearLayout {
                 case MotionEvent.ACTION_DOWN:
                     view.setPressed(true);
                     tap(view);
-                    listener.onBackspace();
+                    emitBackspace();
                     handler.postDelayed(repeat[0], 400);
                     return true;
                 case MotionEvent.ACTION_UP:

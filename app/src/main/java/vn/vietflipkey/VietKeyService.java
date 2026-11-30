@@ -595,9 +595,6 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
      */
     @Override
     public void onGif(String asset, boolean share) {
-        final AccessibilityNodeInfo t = target;
-        if (t == null || io == null) return;
-        android.net.Uri uri;
         try {
             java.io.File dir = new java.io.File(getCacheDir(), "gifs");
             dir.mkdirs();
@@ -610,9 +607,43 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                     while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
                 }
             }
-            uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".files", f);
+            insertGifFile(f, share);
         } catch (Exception ex) {
             Log.e(TAG, "gif", ex);
+            toast("Không mở được GIF.");
+        }
+    }
+
+    /** GIF từ GIPHY: tải bản gửi (downsized) về bộ nhớ đệm rồi chèn. */
+    @Override
+    public void onGifUrl(Giphy.Gif gif, boolean share) {
+        if (io == null) return;
+        toast("Đang tải GIF...");
+        io.post(() -> {
+            try {
+                java.io.File f = Giphy.download(gif.sendUrl, new java.io.File(getCacheDir(), "gifs"),
+                        "giphy_" + gif.id + ".gif");
+                handler.post(() -> insertGifFile(f, share));
+            } catch (Exception ex) {
+                Log.e(TAG, "giphy download", ex);
+                handler.post(() -> toast("Không tải được GIF."));
+            }
+        });
+    }
+
+    /**
+     * Chèn GIF: chép ảnh vào bộ nhớ tạm rồi nhờ app dán (Messenger, Telegram... nhận ảnh dán).
+     * Nếu app dán ra đường dẫn chữ thì hoàn tác và chuyển sang gửi bằng chia sẻ.
+     * share = true: gửi thẳng bằng chia sẻ vào app đang mở.
+     */
+    private void insertGifFile(java.io.File f, boolean share) {
+        final AccessibilityNodeInfo t = target;
+        if (t == null || io == null) return;
+        android.net.Uri uri;
+        try {
+            uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".files", f);
+        } catch (Exception ex) {
+            Log.e(TAG, "gif uri", ex);
             toast("Không mở được GIF.");
             return;
         }
