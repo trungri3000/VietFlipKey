@@ -19,8 +19,7 @@ import android.widget.ScrollView;
 import android.widget.TextView;
 
 /**
- * Bàn phím tự vẽ. Thanh trên cùng là dải emoji dùng nhanh + nút mở bảng emoji,
- * Telex/VNI và ✕. Phím phản hồi ngay khi chạm (ACTION_DOWN) cho cảm giác mượt.
+ * Bàn phím tự vẽ. Thanh trên cùng giống Gboard: menu, dán, emoji, GIF, cài đặt, micro, ẩn. Phím phản hồi ngay khi chạm (ACTION_DOWN) cho cảm giác mượt.
  */
 @SuppressLint("ViewConstructor")
 public final class KeyboardPanel extends LinearLayout {
@@ -33,6 +32,9 @@ public final class KeyboardPanel extends LinearLayout {
         void onClose();
         void onToggleMethod();
         void onToggleLanguage();
+        void onPaste();
+        void onOpenSettings();
+        void onUseSogou();       // micro / GIF: tạm nhường cho Sogou
     }
 
     private static final int BG = Color.parseColor("#1C1C1E");
@@ -74,6 +76,12 @@ public final class KeyboardPanel extends LinearLayout {
             "📱", "💻", "📷", "🎵", "⚽", "🏆", "💰", "📌", "✅", "❌", "❓", "❗", "🆗", "🆘", "🇻🇳", "💤"
     };
 
+    private static final String[] KAOMOJI = {
+            "(^_^)", "(^o^)", "(≧▽≦)", "(╥_╥)", "(T_T)", "(>_<)", "(¬_¬)", "(•‿•)",
+            "(◕‿◕)", "(｡♥‿♥｡)", "(づ｡◕‿‿◕｡)づ", "ʕ•ᴥ•ʔ", "(ㆆ_ㆆ)", "¯\\_(ツ)_/¯", "(╯°□°)╯︵ ┻━┻", "(ง •̀_•́)ง",
+            "(～￣▽￣)～", "(⌐■_■)", "(o_O)", "(-_-;)", "(^_−)☆", "(っ˘ω˘ς )", "♡", "★"
+    };
+
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinearLayout keyArea;
@@ -81,7 +89,7 @@ public final class KeyboardPanel extends LinearLayout {
     private TextView langBtn;
     private float keyTextPx;
 
-    private enum Mode { LETTERS, SYMBOLS, EMOJI }
+    private enum Mode { LETTERS, SYMBOLS, EMOJI, KAOMOJI, MENU }
     private Mode mode = Mode.LETTERS;
     private boolean shift = false;
     private boolean capsLock = false;
@@ -100,38 +108,19 @@ public final class KeyboardPanel extends LinearLayout {
         setPadding(p, p, p, p);
         setLayerType(LAYER_TYPE_HARDWARE, null);
 
-        // Thanh trên: [😀] [dải emoji nhanh ...] [Telex] [✕]  (giữ nguyên chiều cao cũ)
+        // Thanh trên giống Gboard: [⊞ menu] [📋 dán] [😊 emoji] [GIF] [⚙]  ...  [🎤] [⌄ ẩn]
         LinearLayout top = new LinearLayout(ctx);
         top.setOrientation(HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-
-        TextView emojiBtn = smallButton("😀", v -> {
-            mode = mode == Mode.EMOJI ? Mode.LETTERS : Mode.EMOJI;
-            buildKeys();
-        });
-        top.addView(emojiBtn, new LayoutParams(dp(40), dp(32)));
-
-        HorizontalScrollView strip = new HorizontalScrollView(ctx);
-        strip.setHorizontalScrollBarEnabled(false);
-        strip.setOverScrollMode(OVER_SCROLL_NEVER);
-        LinearLayout quick = new LinearLayout(ctx);
-        quick.setOrientation(HORIZONTAL);
-        for (String e : QUICK) {
-            TextView t = emojiKey(e, 20);
-            quick.addView(t, new LayoutParams(dp(38), dp(36)));
-        }
-        strip.addView(quick);
-        LayoutParams slp = new LayoutParams(0, dp(36), 1f);
-        slp.leftMargin = dp(2);
-        slp.rightMargin = dp(4);
-        top.addView(strip, slp);
-
-        methodBtn = smallButton(methodLabel, v -> listener.onToggleMethod());
-        top.addView(methodBtn, new LayoutParams(dp(60), dp(32)));
-        TextView close = smallButton("✕", v -> listener.onClose());
-        LayoutParams clp = new LayoutParams(dp(40), dp(32));
-        clp.leftMargin = dp(4);
-        top.addView(close, clp);
+        top.addView(toolButton("⊞", v -> toggleMode(Mode.MENU)), toolParams());
+        top.addView(toolButton("📋", v -> listener.onPaste()), toolParams());
+        top.addView(toolButton("😊", v -> toggleMode(Mode.EMOJI)), toolParams());
+        top.addView(toolButton("GIF", v -> listener.onUseSogou()), toolParams());
+        top.addView(toolButton("⚙", v -> listener.onOpenSettings()), toolParams());
+        top.addView(new View(ctx), new LayoutParams(0, 1, 1f));
+        top.addView(toolButton("🎤", v -> listener.onUseSogou()), toolParams());
+        top.addView(toolButton("⌄", v -> listener.onDone()), toolParams());
+        methodBtn = new TextView(ctx); // nhãn Telex/VNI hiển thị trong menu
         addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
 
         keyArea = new LinearLayout(ctx);
@@ -154,7 +143,11 @@ public final class KeyboardPanel extends LinearLayout {
         if (Math.abs(n - keyTextPx) > 0.5f) { keyTextPx = n; buildKeys(); }
     }
 
-    public void setMethodLabel(String s) { methodLabel = s; methodBtn.setText(s); }
+    public void setMethodLabel(String s) {
+        methodLabel = s;
+        methodBtn.setText(s);
+        if (mode == Mode.MENU) buildKeys();
+    }
 
     public void setVietnamese(boolean v) {
         vietnamese = v;
@@ -170,7 +163,8 @@ public final class KeyboardPanel extends LinearLayout {
 
     private void buildKeys() {
         keyArea.removeAllViews();
-        if (mode == Mode.EMOJI) { buildEmoji(); return; }
+        if (mode == Mode.EMOJI || mode == Mode.KAOMOJI) { buildEmoji(); return; }
+        if (mode == Mode.MENU) { buildMenu(); return; }
         String[][] rows = mode == Mode.SYMBOLS ? SYMBOLS : LETTERS;
         boolean upper = mode == Mode.LETTERS && (shift || capsLock);
         for (int r = 0; r < rows.length; r++) {
@@ -197,21 +191,37 @@ public final class KeyboardPanel extends LinearLayout {
         keyArea.addView(bottomRow(), rowParams());
     }
 
+    private void toggleMode(Mode m) {
+        mode = mode == m ? Mode.LETTERS : m;
+        buildKeys();
+    }
+
     private void buildEmoji() {
+        // Thẻ chọn: Emoji | Kaomoji | GIF (GIF dùng kho của Sogou)
+        LinearLayout tabs = newRow();
+        tabs.addView(tab("😀 Emoji", mode == Mode.EMOJI, v -> { mode = Mode.EMOJI; buildKeys(); }), weight(1f));
+        tabs.addView(tab("(^_^) Kaomoji", mode == Mode.KAOMOJI, v -> { mode = Mode.KAOMOJI; buildKeys(); }), weight(1f));
+        tabs.addView(tab("GIF", false, v -> listener.onUseSogou()), weight(1f));
+        keyArea.addView(tabs, new LayoutParams(LayoutParams.MATCH_PARENT, dp(32)));
+
         ScrollView sv = new ScrollView(getContext());
         sv.setOverScrollMode(OVER_SCROLL_NEVER);
         sv.setVerticalScrollBarEnabled(false);
         LinearLayout grid = new LinearLayout(getContext());
         grid.setOrientation(VERTICAL);
-        int cols = 8;
-        float size = Math.max(keyTextPx * 1.1f, dp(18));
-        for (int i = 0; i < EMOJI.length; i += cols) {
+        boolean kao = mode == Mode.KAOMOJI;
+        String[] items = kao ? KAOMOJI : EMOJI;
+        int cols = kao ? 3 : 8;
+        float size = kao ? Math.max(keyTextPx * 0.6f, dp(12)) : Math.max(keyTextPx * 1.1f, dp(18));
+        int rowH = kao ? (int) (size * 2.6f) : (int) (size * 1.9f);
+        for (int i = 0; i < items.length; i += cols) {
             LinearLayout row = newRow();
             for (int c = 0; c < cols; c++) {
-                if (i + c < EMOJI.length) {
-                    TextView t = emojiKey(EMOJI[i + c], 0);
+                if (i + c < items.length) {
+                    TextView t = emojiKey(items[i + c], 0);
                     t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
-                    row.addView(t, new LayoutParams(0, (int) (size * 1.9f), 1f));
+                    if (kao) t.setTextColor(Color.WHITE);
+                    row.addView(t, new LayoutParams(0, rowH, 1f));
                 } else {
                     row.addView(new View(getContext()), new LayoutParams(0, 1, 1f));
                 }
@@ -221,6 +231,81 @@ public final class KeyboardPanel extends LinearLayout {
         sv.addView(grid);
         keyArea.addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f));
         keyArea.addView(bottomRow(), rowParams());
+    }
+
+    /** Menu ứng dụng (nút ⊞): các chức năng dạng ô lớn. */
+    private void buildMenu() {
+        String[][] items = {
+                {"⌨", "Kiểu gõ: " + methodLabel},
+                {"🌐", vietnamese ? "Tiếng Việt" : "English"},
+                {"😊", "Emoji"},
+                {"📋", "Dán"},
+                {"#", "Ký hiệu"},
+                {"🎤", "Giọng nói (Sogou)"},
+                {"⚙", "Cài đặt"},
+                {"⌄", "Ẩn bàn phím"},
+        };
+        View.OnClickListener[] actions = {
+                v -> { listener.onToggleMethod(); buildKeys(); },
+                v -> { listener.onToggleLanguage(); buildKeys(); },
+                v -> { mode = Mode.EMOJI; buildKeys(); },
+                v -> { mode = Mode.LETTERS; buildKeys(); listener.onPaste(); },
+                v -> { mode = Mode.SYMBOLS; buildKeys(); },
+                v -> listener.onUseSogou(),
+                v -> listener.onOpenSettings(),
+                v -> listener.onDone(),
+        };
+        for (int r = 0; r < 2; r++) {
+            LinearLayout row = newRow();
+            for (int c = 0; c < 4; c++) {
+                int i = r * 4 + c;
+                row.addView(menuTile(items[i][0], items[i][1], actions[i]), weight(1f));
+            }
+            keyArea.addView(row, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 2f));
+        }
+        keyArea.addView(bottomRow(), rowParams());
+    }
+
+    private TextView menuTile(String icon, String label, View.OnClickListener click) {
+        TextView t = new TextView(getContext());
+        t.setText(icon + "\n" + label);
+        t.setTextColor(Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, Math.max(keyTextPx * 0.55f, dp(11)));
+        t.setBackground(keyBackground(KEY_SPECIAL));
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            click.onClick(v);
+        });
+        return t;
+    }
+
+    private TextView tab(String label, boolean selected, View.OnClickListener click) {
+        TextView t = smallButton(label, click);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        if (selected) t.setTextColor(ACCENT);
+        return t;
+    }
+
+    private TextView toolButton(String label, View.OnClickListener click) {
+        TextView t = new TextView(getContext());
+        t.setText(label);
+        t.setTextColor(Color.parseColor("#E0E0E0"));
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, label.length() > 2 ? 13 : 18);
+        t.setIncludeFontPadding(false);
+        t.setBackground(keyBackground(Color.TRANSPARENT));
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            click.onClick(v);
+        });
+        return t;
+    }
+
+    private LayoutParams toolParams() {
+        LayoutParams lp = new LayoutParams(dp(40), dp(36));
+        lp.rightMargin = dp(2);
+        return lp;
     }
 
     private LinearLayout bottomRow() {
@@ -234,7 +319,7 @@ public final class KeyboardPanel extends LinearLayout {
         last.addView(langBtn, weight(1f));
         last.addView(key(",", KEY, v -> listener.onChar(',')), weight(0.8f));
         last.addView(key("dấu cách", KEY, v -> listener.onChar(' ')), weight(3.5f));
-        if (mode == Mode.EMOJI) last.addView(backspaceKey(), weight(1.2f));
+        if (mode == Mode.EMOJI || mode == Mode.KAOMOJI) last.addView(backspaceKey(), weight(1.2f));
         else last.addView(key(".", KEY, v -> listener.onChar('.')), weight(0.8f));
         last.addView(key("Xong", ACCENT, v -> listener.onDone()), weight(1.6f));
         return last;

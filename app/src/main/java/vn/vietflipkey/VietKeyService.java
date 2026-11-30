@@ -23,7 +23,6 @@ import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import android.view.animation.AccelerateInterpolator;
 import android.view.animation.DecelerateInterpolator;
 import android.widget.Toast;
 
@@ -42,7 +41,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     private static final String TAG = "VietFlipKey";
     private static final int ANIM_IN_MS = 140;
-    private static final int ANIM_OUT_MS = 110;
+    // Khớp với tốc độ Sogou trượt xuống để không lộ Sogou bên dưới
+    private static final int ANIM_OUT_MS = 260;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final VietEngine engine = new VietEngine();
@@ -338,7 +338,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             return;
         }
         p.animate().translationY(p.getHeight()).setDuration(ANIM_OUT_MS)
-                .setInterpolator(new AccelerateInterpolator())
+                .setInterpolator(new android.view.animation.PathInterpolator(0.2f, 0f, 0f, 1f))
                 .withEndAction(() -> {
                     if (panel != p) {
                         try { w.removeViewImmediate(p); } catch (Exception ignored) {}
@@ -415,10 +415,50 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 toast("Đã chép chữ. Nhấn giữ ô nhập rồi chọn Dán.");
             }
         }
-        boolean imeOpen = findIme() != null;
         suppressUntil = android.os.SystemClock.uptimeMillis() + 700;
+        // Gửi Back trước để Sogou và app bắt đầu hạ xuống cùng lúc với VietFlip
+        if (panel != null) performGlobalAction(GLOBAL_ACTION_BACK);
         hidePanel(true);
-        if (imeOpen) performGlobalAction(GLOBAL_ACTION_BACK);
+    }
+
+    /** 📋: nhờ app tự dán từ bộ nhớ tạm, rồi đồng bộ lại chữ gốc. */
+    @Override
+    public void onPaste() {
+        final AccessibilityNodeInfo t = target;
+        if (t == null || io == null) return;
+        io.post(() -> {
+            boolean ok = t.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            handler.post(() -> {
+                if (!ok) { toast("App này không cho dán từ bàn phím."); return; }
+                if (target != t) return;
+                t.refresh();
+                CharSequence txt = t.getText();
+                baseText = (txt == null || t.isShowingHintText()) ? "" : txt.toString();
+                engine.reset();
+            });
+        });
+    }
+
+    /** ⚙: mở màn hình cài đặt ngay trên màn hình ngoài. */
+    @Override
+    public void onOpenSettings() {
+        int display = overlayDisplay;
+        onDone();
+        try {
+            android.content.Intent i = new android.content.Intent(this, MainActivity.class)
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            android.app.ActivityOptions o = android.app.ActivityOptions.makeBasic();
+            if (display >= 0) o.setLaunchDisplayId(display);
+            startActivity(i, o.toBundle());
+        } catch (Exception ex) {
+            Log.e(TAG, "open settings", ex);
+        }
+    }
+
+    /** 🎤 / GIF: tạm nhường cho Sogou (giọng nói, GIF, biểu cảm) tới lần mở bàn phím sau. */
+    @Override
+    public void onUseSogou() {
+        onClose();
     }
 
     /** ✕: tạm dùng Sogou cho tới khi Sogou đóng. */
