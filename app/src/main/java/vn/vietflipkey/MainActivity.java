@@ -78,7 +78,8 @@ public class MainActivity extends Activity {
 
         section("Hoạt động");
         root.addView(check("Chỉ hiện ở màn hình ngoài (màn hình gần vuông)", Prefs.COVER_ONLY, Prefs.coverOnly(this)));
-        root.addView(check("Ẩn bàn phím Sogou khi đang ở màn hình ngoài", Prefs.HIDE_SYS_IME, Prefs.hideSysIme(this)));
+        root.addView(check("Đẩy ô nhập lên như Sogou (bàn phím VietFlip phủ lên Sogou)", Prefs.PUSH_UP, Prefs.pushUp(this)));
+        root.addView(check("Ẩn bàn phím Sogou khi đang ở màn hình ngoài (khi tắt mục trên)", Prefs.HIDE_SYS_IME, Prefs.hideSysIme(this)));
         root.addView(check("Tự mở bàn phím khi chạm vào ô nhập (không cần bấm nút Vi)", Prefs.AUTO_OPEN, Prefs.autoOpen(this)));
 
         TextView hLabel = text("Chiều cao bàn phím: " + Prefs.heightPct(this) + "% màn hình", 14);

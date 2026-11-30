@@ -109,6 +109,10 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             }
             return;
         }
+        if (e.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED) {
+            AccessibilityNodeInfo src = e.getSource();
+            if (src != null && src.isEditable()) dismissedFor = null; // chạm lại ô nhập thì mở lại bàn phím
+        }
         handler.removeCallbacks(check);
         handler.postDelayed(check, 120);
     }
@@ -273,7 +277,15 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         engine.setVietnamese(true);
 
         hideBubble();
-        hideSysIme();
+        if (Prefs.pushUp(this)) {
+            // Để Sogou hiện bên dưới: app sẽ tự đẩy ô nhập lên, bàn phím VietFlip phủ đúng lên Sogou
+            restoreSysIme();
+            if (findImeBounds() == null) {
+                target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+            }
+        } else {
+            hideSysIme();
+        }
 
         WindowManager.LayoutParams lp = panelParams();
         panel = new KeyboardPanel(wctx, this, lp.width, lp.height);
@@ -286,6 +298,10 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             return;
         }
         panel.setPreview("");
+        // Sogou hiện lên trễ một chút, canh lại vị trí cho khớp
+        handler.postDelayed(relayout, 250);
+        handler.postDelayed(relayout, 600);
+        handler.postDelayed(relayout, 1200);
     }
 
     /**
@@ -304,6 +320,17 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 if (b.width() > dp(120) && b.height() > dp(200)) r = b;
             }
         }
+        if (Prefs.pushUp(this)) {
+            Rect ime = findImeBounds();
+            if (ime != null) {
+                WindowManager.LayoutParams lp = baseParams(ime.width(), ime.height());
+                lp.gravity = Gravity.BOTTOM | Gravity.START;
+                lp.x = Math.max(0, ime.left);
+                lp.y = Math.max(0, s.y - ime.bottom);
+                Log.i(TAG, "panel over IME " + ime + " display=" + s.x + "x" + s.y);
+                return lp;
+            }
+        }
         int pct = Prefs.heightPct(this);
         int h = Math.max(dp(180), Math.min(r.height(), s.y) * pct / 100);
         int width = landscape ? s.x : r.width();
@@ -314,6 +341,24 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         Log.i(TAG, "panel bounds app=" + r + " display=" + s.x + "x" + s.y
                 + " -> " + width + "x" + h + " at x=" + lp.x + " y=" + lp.y);
         return lp;
+    }
+
+    /** Khung cửa sổ bàn phím hệ thống (Sogou) trên màn hình đang dùng, nếu đang hiện. */
+    private Rect findImeBounds() {
+        try {
+            android.util.SparseArray<List<AccessibilityWindowInfo>> all = getWindowsOnAllDisplays();
+            List<AccessibilityWindowInfo> ws = all.get(overlayDisplay);
+            if (ws == null) return null;
+            for (AccessibilityWindowInfo w : ws) {
+                if (w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                Rect b = new Rect();
+                w.getBoundsInScreen(b);
+                if (b.height() > dp(100) && b.width() > dp(100)) return b;
+            }
+        } catch (Exception ex) {
+            Log.w(TAG, "findImeBounds", ex);
+        }
+        return null;
     }
 
     /** Khung app thay đổi (xoay màn hình, kéo widget...) thì đặt lại vị trí bàn phím. */
@@ -333,7 +378,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         dismissedFor = target;
         if (panel != null) safeRemove(panel);
         panel = null;
-        if (!Prefs.hideSysIme(this)) restoreSysIme();
+        if (Prefs.pushUp(this)) hideSysIme();       // cất Sogou đang nằm bên dưới
+        else if (!Prefs.hideSysIme(this)) restoreSysIme();
         handler.postDelayed(check, 300);
     }
 
