@@ -50,6 +50,12 @@ public final class VietEngine {
         else { commitWord(); committed.append(c); }
     }
 
+    /** Chèn nguyên chuỗi (emoji, ký hiệu) mà không bỏ dấu. */
+    public void typeText(String t) {
+        commitWord();
+        committed.append(t);
+    }
+
     /** Xoá 1 ký tự. Trả về false nếu không còn gì để xoá. */
     public boolean backspace() {
         if (raw.length() > 0) {
@@ -60,7 +66,11 @@ public final class VietEngine {
             return true;
         }
         if (committed.length() == 0) return false;
-        committed.deleteCharAt(committed.length() - 1);
+        int n = committed.length();
+        // Xoá theo ký tự hiển thị: bỏ cả cặp surrogate của emoji và ký tự biến thể U+FE0F
+        while (n > 0 && committed.charAt(n - 1) == '\uFE0F') n--;
+        int start = committed.offsetByCodePoints(n, -1);
+        committed.setLength(start);
         reopenLastWord();
         return true;
     }

@@ -2,26 +2,32 @@ package vn.vietflipkey;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
+import android.content.res.ColorStateList;
 import android.graphics.Color;
-import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.RippleDrawable;
 import android.os.Handler;
 import android.os.Looper;
-import android.text.TextUtils;
 import android.util.TypedValue;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
+import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextView;
 
-/** Bàn phím tự vẽ (không phải IME của hệ thống) nên HyperOS không ép sang Sogou được. */
+/**
+ * Bàn phím tự vẽ. Thanh trên cùng là dải emoji dùng nhanh + nút mở bảng emoji,
+ * Telex/VNI và ✕. Phím phản hồi ngay khi chạm (ACTION_DOWN) cho cảm giác mượt.
+ */
 @SuppressLint("ViewConstructor")
 public final class KeyboardPanel extends LinearLayout {
 
     public interface Listener {
         void onChar(char c);
+        void onText(String s);
         void onBackspace();
         void onDone();
         void onClose();
@@ -33,6 +39,7 @@ public final class KeyboardPanel extends LinearLayout {
     private static final int KEY = Color.parseColor("#3A3A3C");
     private static final int KEY_SPECIAL = Color.parseColor("#2C2C2E");
     private static final int ACCENT = Color.parseColor("#1A73E8");
+    private static final int PRESSED = Color.parseColor("#5A5A5E");
 
     private static final String[][] LETTERS = {
             {"1", "2", "3", "4", "5", "6", "7", "8", "9", "0"},
@@ -47,23 +54,40 @@ public final class KeyboardPanel extends LinearLayout {
             {"~", "<", ">", "[", "]", "{", "}"},
     };
 
+    /** Emoji dùng nhanh trên thanh trên cùng. */
+    private static final String[] QUICK = {
+            "😂", "❤️", "😍", "🥰", "😘", "👍", "🙏", "😭", "🤣", "😊", "😆", "🥲", "😅", "🔥", "🎉", "👏"
+    };
+
+    /** Bảng emoji đầy đủ hơn. */
+    private static final String[] EMOJI = {
+            "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂", "🙂", "😉", "😊", "😇", "🥰", "😍", "🤩", "😘",
+            "😗", "😚", "😋", "😛", "😜", "🤪", "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨", "😐", "😑",
+            "😶", "😏", "😒", "🙄", "😬", "😌", "😔", "😪", "🤤", "😴", "😷", "🤒", "🤕", "🤢", "🤮", "🥵",
+            "🥶", "🥴", "😵", "🤯", "🤠", "🥳", "😎", "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲", "😳",
+            "🥺", "😦", "😧", "😨", "😰", "😥", "😢", "😭", "😱", "😖", "😣", "😞", "😓", "😩", "😫", "🥱",
+            "😤", "😡", "😠", "🤬", "😈", "👿", "💀", "💩", "🤡", "👻", "👽", "🤖", "😺", "😸", "😹", "😻",
+            "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤙", "👋", "👏", "🙌", "👐", "🤲", "🙏", "💪", "👀", "💋",
+            "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍", "💔", "💕", "💞", "💓", "💗", "💖", "💘", "💯",
+            "🔥", "✨", "⭐", "🌟", "🎉", "🎊", "🎁", "🎂", "🌹", "🌸", "🌺", "🌻", "☀️", "🌙", "⚡", "☔",
+            "🍜", "🍚", "🍲", "🍕", "🍔", "🍟", "🍰", "🍺", "☕", "🧋", "🍉", "🥭", "🚗", "🏍️", "✈️", "🏠",
+            "📱", "💻", "📷", "🎵", "⚽", "🏆", "💰", "📌", "✅", "❌", "❓", "❗", "🆗", "🆘", "🇻🇳", "💤"
+    };
+
     private final Listener listener;
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final LinearLayout keyArea;
-    private final TextView preview;
-    private final TextView status;
     private final TextView methodBtn;
     private TextView langBtn;
+    private float keyTextPx;
 
-    private boolean symbols = false;
+    private enum Mode { LETTERS, SYMBOLS, EMOJI }
+    private Mode mode = Mode.LETTERS;
     private boolean shift = false;
     private boolean capsLock = false;
     private long lastShiftTap = 0;
     private String methodLabel = "Telex";
     private boolean vietnamese = true;
-
-    /** Cỡ chữ phím (px), tính theo chiều cao bàn phím để vừa màn hình ngoài như Sogou. */
-    private float keyTextPx;
 
     public KeyboardPanel(Context ctx, Listener l, int panelWidthPx, int panelHeightPx) {
         super(ctx);
@@ -71,36 +95,44 @@ public final class KeyboardPanel extends LinearLayout {
         keyTextPx = textSizeFor(panelWidthPx, panelHeightPx);
         setOrientation(VERTICAL);
         setBackgroundColor(BG);
+        setClickable(true);
         int p = dp(4);
         setPadding(p, p, p, p);
+        setLayerType(LAYER_TYPE_HARDWARE, null);
 
-        // Thanh trên: xem trước + Telex/VNI + đóng
+        // Thanh trên: [😀] [dải emoji nhanh ...] [Telex] [✕]  (giữ nguyên chiều cao cũ)
         LinearLayout top = new LinearLayout(ctx);
         top.setOrientation(HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        preview = new TextView(ctx);
-        preview.setTextColor(Color.WHITE);
-        preview.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-        preview.setSingleLine(true);
-        preview.setEllipsize(TextUtils.TruncateAt.START);
-        preview.setPadding(dp(8), 0, dp(8), 0);
-        preview.setHint("Gõ tiếng Việt...");
-        preview.setHintTextColor(Color.GRAY);
-        top.addView(preview, new LayoutParams(0, dp(36), 1f));
-        methodBtn = smallButton(ctx, methodLabel, v -> listener.onToggleMethod());
-        top.addView(methodBtn, new LayoutParams(dp(64), dp(32)));
-        TextView close = smallButton(ctx, "✕", v -> listener.onClose());
+
+        TextView emojiBtn = smallButton("😀", v -> {
+            mode = mode == Mode.EMOJI ? Mode.LETTERS : Mode.EMOJI;
+            buildKeys();
+        });
+        top.addView(emojiBtn, new LayoutParams(dp(40), dp(32)));
+
+        HorizontalScrollView strip = new HorizontalScrollView(ctx);
+        strip.setHorizontalScrollBarEnabled(false);
+        strip.setOverScrollMode(OVER_SCROLL_NEVER);
+        LinearLayout quick = new LinearLayout(ctx);
+        quick.setOrientation(HORIZONTAL);
+        for (String e : QUICK) {
+            TextView t = emojiKey(e, 20);
+            quick.addView(t, new LayoutParams(dp(38), dp(36)));
+        }
+        strip.addView(quick);
+        LayoutParams slp = new LayoutParams(0, dp(36), 1f);
+        slp.leftMargin = dp(2);
+        slp.rightMargin = dp(4);
+        top.addView(strip, slp);
+
+        methodBtn = smallButton(methodLabel, v -> listener.onToggleMethod());
+        top.addView(methodBtn, new LayoutParams(dp(60), dp(32)));
+        TextView close = smallButton("✕", v -> listener.onClose());
         LayoutParams clp = new LayoutParams(dp(40), dp(32));
         clp.leftMargin = dp(4);
         top.addView(close, clp);
         addView(top, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT));
-
-        status = new TextView(ctx);
-        status.setTextColor(Color.parseColor("#FFB74D"));
-        status.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
-        status.setPadding(dp(8), 0, dp(8), dp(2));
-        status.setVisibility(GONE);
-        addView(status);
 
         keyArea = new LinearLayout(ctx);
         keyArea.setOrientation(VERTICAL);
@@ -108,24 +140,18 @@ public final class KeyboardPanel extends LinearLayout {
         buildKeys();
     }
 
-    /** Cỡ chữ theo cả chiều cao hàng phím lẫn chiều rộng phím (10 phím/hàng). */
+    // ---------------- API ----------------
+
     private float textSizeFor(int w, int h) {
         float rowH = Math.max(1, (h - dp(48)) / 5f);
         float keyW = Math.max(1, w / 10f);
         return Math.min(rowH * 0.42f, keyW * 0.5f);
     }
 
-    /** Gọi khi khung app đổi kích thước (xoay màn hình, đổi kích thước cửa sổ). */
+    /** Khung app đổi kích thước (xoay màn hình...). */
     public void resizeFor(int w, int h) {
         float n = textSizeFor(w, h);
         if (Math.abs(n - keyTextPx) > 0.5f) { keyTextPx = n; buildKeys(); }
-    }
-
-    public void setPreview(String text) { preview.setText(text); }
-
-    public void setStatus(String s) {
-        status.setText(s);
-        status.setVisibility(s == null ? GONE : VISIBLE);
     }
 
     public void setMethodLabel(String s) { methodLabel = s; methodBtn.setText(s); }
@@ -135,45 +161,83 @@ public final class KeyboardPanel extends LinearLayout {
         if (langBtn != null) langBtn.setText(v ? "VI" : "EN");
     }
 
+    /** Về lại bàn phím chữ mỗi lần mở. */
+    public void resetLayout() {
+        if (mode != Mode.LETTERS || shift) { mode = Mode.LETTERS; shift = false; buildKeys(); }
+    }
+
+    // ---------------- dựng phím ----------------
+
     private void buildKeys() {
         keyArea.removeAllViews();
-        String[][] rows = symbols ? SYMBOLS : LETTERS;
+        if (mode == Mode.EMOJI) { buildEmoji(); return; }
+        String[][] rows = mode == Mode.SYMBOLS ? SYMBOLS : LETTERS;
+        boolean upper = mode == Mode.LETTERS && (shift || capsLock);
         for (int r = 0; r < rows.length; r++) {
             LinearLayout row = newRow();
-            if (r == 2) row.setPadding(dp(14), 0, dp(14), 0); // hàng giữa lùi vào như bàn phím thật
+            if (r == 2) row.setPadding(dp(14), 0, dp(14), 0);
             if (r == 3) {
-                TextView sh = key(symbols ? "…" : (capsLock ? "⇪" : "⇧"), KEY_SPECIAL, v -> {
-                    if (symbols) { listener.onChar('…'); return; }
+                TextView sh = key(mode == Mode.SYMBOLS ? "…" : (capsLock ? "⇪" : "⇧"), KEY_SPECIAL, v -> {
+                    if (mode == Mode.SYMBOLS) { listener.onChar('…'); return; }
                     onShift();
                 });
                 if (shift || capsLock) sh.setTextColor(ACCENT);
                 row.addView(sh, weight(1.5f));
             }
             for (String s : rows[r]) {
-                String label = (!symbols && (shift || capsLock)) ? s.toUpperCase() : s;
+                String label = upper ? s.toUpperCase() : s;
                 row.addView(key(label, KEY, v -> {
                     listener.onChar(label.charAt(0));
                     if (shift && !capsLock) { shift = false; buildKeys(); }
                 }), weight(1f));
             }
-            if (r == 3) {
-                TextView bs = key("⌫", KEY_SPECIAL, null);
-                attachRepeat(bs);
-                row.addView(bs, weight(1.5f));
-            }
+            if (r == 3) row.addView(backspaceKey(), weight(1.5f));
             keyArea.addView(row, rowParams());
         }
-        // Hàng cuối
+        keyArea.addView(bottomRow(), rowParams());
+    }
+
+    private void buildEmoji() {
+        ScrollView sv = new ScrollView(getContext());
+        sv.setOverScrollMode(OVER_SCROLL_NEVER);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout grid = new LinearLayout(getContext());
+        grid.setOrientation(VERTICAL);
+        int cols = 8;
+        float size = Math.max(keyTextPx * 1.1f, dp(18));
+        for (int i = 0; i < EMOJI.length; i += cols) {
+            LinearLayout row = newRow();
+            for (int c = 0; c < cols; c++) {
+                if (i + c < EMOJI.length) {
+                    TextView t = emojiKey(EMOJI[i + c], 0);
+                    t.setTextSize(TypedValue.COMPLEX_UNIT_PX, size);
+                    row.addView(t, new LayoutParams(0, (int) (size * 1.9f), 1f));
+                } else {
+                    row.addView(new View(getContext()), new LayoutParams(0, 1, 1f));
+                }
+            }
+            grid.addView(row);
+        }
+        sv.addView(grid);
+        keyArea.addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f));
+        keyArea.addView(bottomRow(), rowParams());
+    }
+
+    private LinearLayout bottomRow() {
         LinearLayout last = newRow();
-        last.addView(key(symbols ? "ABC" : "?123", KEY_SPECIAL, v -> { symbols = !symbols; buildKeys(); }), weight(1.4f));
+        String sw = mode == Mode.LETTERS ? "?123" : "ABC";
+        last.addView(key(sw, KEY_SPECIAL, v -> {
+            mode = mode == Mode.LETTERS ? Mode.SYMBOLS : Mode.LETTERS;
+            buildKeys();
+        }), weight(1.4f));
         langBtn = key(vietnamese ? "VI" : "EN", KEY_SPECIAL, v -> listener.onToggleLanguage());
         last.addView(langBtn, weight(1f));
         last.addView(key(",", KEY, v -> listener.onChar(',')), weight(0.8f));
         last.addView(key("dấu cách", KEY, v -> listener.onChar(' ')), weight(3.5f));
-        last.addView(key(".", KEY, v -> listener.onChar('.')), weight(0.8f));
-        TextView done = key("Xong", ACCENT, v -> listener.onDone());
-        last.addView(done, weight(1.6f));
-        keyArea.addView(last, rowParams());
+        if (mode == Mode.EMOJI) last.addView(backspaceKey(), weight(1.2f));
+        else last.addView(key(".", KEY, v -> listener.onChar('.')), weight(0.8f));
+        last.addView(key("Xong", ACCENT, v -> listener.onDone()), weight(1.6f));
+        return last;
     }
 
     private void onShift() {
@@ -185,20 +249,23 @@ public final class KeyboardPanel extends LinearLayout {
         buildKeys();
     }
 
+    // ---------------- phím ----------------
+
     @SuppressLint("ClickableViewAccessibility")
-    private void attachRepeat(View v) {
+    private TextView backspaceKey() {
+        TextView bs = key("⌫", KEY_SPECIAL, null);
         final Runnable[] repeat = new Runnable[1];
         repeat[0] = () -> {
             listener.onBackspace();
-            handler.postDelayed(repeat[0], 60);
+            handler.postDelayed(repeat[0], 55);
         };
-        v.setOnTouchListener((view, e) -> {
+        bs.setOnTouchListener((view, e) -> {
             switch (e.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
                     view.setPressed(true);
                     view.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
                     listener.onBackspace();
-                    handler.postDelayed(repeat[0], 450);
+                    handler.postDelayed(repeat[0], 400);
                     return true;
                 case MotionEvent.ACTION_UP:
                 case MotionEvent.ACTION_CANCEL:
@@ -208,6 +275,75 @@ public final class KeyboardPanel extends LinearLayout {
             }
             return true;
         });
+        return bs;
+    }
+
+    /** Phím gửi ký tự ngay lúc chạm xuống (không chờ nhấc tay) để gõ nhanh không bị trễ. */
+    @SuppressLint("ClickableViewAccessibility")
+    private TextView key(String label, int color, View.OnClickListener action) {
+        TextView t = new TextView(getContext());
+        t.setText(label);
+        t.setTextColor(Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, label.length() > 2 ? keyTextPx * 0.7f : keyTextPx);
+        t.setIncludeFontPadding(false);
+        t.setBackground(keyBackground(color));
+        if (action != null) {
+            t.setOnTouchListener((v, e) -> {
+                switch (e.getActionMasked()) {
+                    case MotionEvent.ACTION_DOWN:
+                        v.setPressed(true);
+                        v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                        action.onClick(v);
+                        return true;
+                    case MotionEvent.ACTION_UP:
+                    case MotionEvent.ACTION_CANCEL:
+                        v.setPressed(false);
+                        return true;
+                }
+                return true;
+            });
+        }
+        return t;
+    }
+
+    private TextView emojiKey(String e, int sp) {
+        TextView t = new TextView(getContext());
+        t.setText(e);
+        t.setGravity(Gravity.CENTER);
+        if (sp > 0) t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp);
+        t.setIncludeFontPadding(false);
+        t.setBackground(keyBackground(Color.TRANSPARENT));
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            listener.onText(e);
+        });
+        return t;
+    }
+
+    private TextView smallButton(String label, View.OnClickListener click) {
+        TextView t = new TextView(getContext());
+        t.setText(label);
+        t.setTextColor(Color.WHITE);
+        t.setGravity(Gravity.CENTER);
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        t.setIncludeFontPadding(false);
+        t.setBackground(keyBackground(KEY_SPECIAL));
+        t.setOnClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+            click.onClick(v);
+        });
+        return t;
+    }
+
+    private android.graphics.drawable.Drawable keyBackground(int color) {
+        GradientDrawable bg = new GradientDrawable();
+        bg.setColor(color);
+        bg.setCornerRadius(dp(6));
+        GradientDrawable mask = new GradientDrawable();
+        mask.setColor(Color.WHITE);
+        mask.setCornerRadius(dp(6));
+        return new RippleDrawable(ColorStateList.valueOf(PRESSED), bg, mask);
     }
 
     private LinearLayout newRow() {
@@ -225,34 +361,6 @@ public final class KeyboardPanel extends LinearLayout {
         int m = dp(2);
         lp.setMargins(m, m, m, m);
         return lp;
-    }
-
-    private TextView key(String label, int color, View.OnClickListener click) {
-        TextView t = new TextView(getContext());
-        t.setText(label);
-        t.setTextColor(Color.WHITE);
-        t.setGravity(Gravity.CENTER);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_PX, label.length() > 2 ? keyTextPx * 0.7f : keyTextPx);
-        t.setTypeface(Typeface.DEFAULT);
-        t.setIncludeFontPadding(false);
-        GradientDrawable bg = new GradientDrawable();
-        bg.setColor(color);
-        bg.setCornerRadius(dp(6));
-        t.setBackground(bg);
-        if (click != null) {
-            t.setOnClickListener(v -> {
-                v.performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
-                click.onClick(v);
-            });
-        }
-        return t;
-    }
-
-    private TextView smallButton(Context ctx, String label, View.OnClickListener click) {
-        TextView t = key(label, KEY_SPECIAL, click);
-        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
-        t.setMinWidth(0);
-        return t;
     }
 
     private int dp(float v) {
