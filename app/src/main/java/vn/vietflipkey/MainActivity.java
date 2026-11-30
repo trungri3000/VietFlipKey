@@ -78,46 +78,7 @@ public class MainActivity extends Activity {
 
         section("Hoạt động");
         root.addView(check("Chỉ hiện ở màn hình ngoài (màn hình gần vuông)", Prefs.COVER_ONLY, Prefs.coverOnly(this)));
-        root.addView(check("Đẩy ô nhập lên như Sogou (bàn phím VietFlip phủ lên Sogou)", Prefs.PUSH_UP, Prefs.pushUp(this)));
-        root.addView(check("Ẩn bàn phím Sogou khi đang ở màn hình ngoài (khi tắt mục trên)", Prefs.HIDE_SYS_IME, Prefs.hideSysIme(this)));
-        root.addView(check("Tự mở bàn phím khi chạm vào ô nhập (không cần bấm nút Vi)", Prefs.AUTO_OPEN, Prefs.autoOpen(this)));
-
-        TextView hLabel = text("Chiều cao bàn phím: " + Prefs.heightPct(this) + "% màn hình", 14);
-        root.addView(hLabel);
-        SeekBar height = new SeekBar(this);
-        height.setMax(40);
-        height.setProgress(Prefs.heightPct(this) - 30);
-        height.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
-            @Override public void onProgressChanged(SeekBar s, int v, boolean u) {
-                hLabel.setText("Chiều cao bàn phím: " + (v + 30) + "% màn hình");
-                sp.edit().putInt(Prefs.HEIGHT_PCT, v + 30).apply();
-            }
-            @Override public void onStartTrackingTouch(SeekBar s) {}
-            @Override public void onStopTrackingTouch(SeekBar s) {}
-        });
-        root.addView(height);
-
-        section("Thử nghiệm");
-        root.addView(check("Thử yêu cầu hệ thống chuyển sang bàn phím bên dưới khi ở màn hình ngoài",
-                Prefs.FORCE_IME, Prefs.forceIme(this)));
-        RadioGroup imes = new RadioGroup(this);
-        InputMethodManager imm = getSystemService(InputMethodManager.class);
-        List<InputMethodInfo> list = imm.getEnabledInputMethodList();
-        String current = Prefs.forceImeId(this);
-        int idx = 100;
-        for (InputMethodInfo info : list) {
-            String id = info.getId();
-            if (id.contains("sogou")) continue;
-            RadioButton r = radio(info.loadLabel(getPackageManager()) + "\n" + id, idx++);
-            r.setTag(id);
-            imes.addView(r);
-            if (id.equals(current)) imes.check(r.getId());
-        }
-        imes.setOnCheckedChangeListener((g, cid) -> {
-            View v = g.findViewById(cid);
-            if (v != null) sp.edit().putString(Prefs.FORCE_IME_ID, (String) v.getTag()).apply();
-        });
-        root.addView(imes);
+        root.addView(text("Bàn phím VietFlip tự phủ lên Sogou mỗi khi Sogou bật lên. Bấm Xong để đóng bàn phím, bấm ✕ để tạm dùng Sogou.", 13));
 
         section("Thử gõ");
         EditText test = new EditText(this);

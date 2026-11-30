@@ -1,40 +1,38 @@
 package vn.vietflipkey;
 
 import android.accessibilityservice.AccessibilityService;
-import android.annotation.SuppressLint;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
-import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
 import android.graphics.Rect;
-import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
 import android.util.Log;
+import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.Display;
 import android.view.Gravity;
-import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowManager;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityWindowInfo;
-import android.widget.TextView;
 import android.widget.Toast;
 
 import java.util.List;
 
 /**
- * Dịch vụ trợ năng:
- *  - phát hiện ô nhập chữ đang được chọn ở màn hình ngoài
- *  - hiện nút nổi "Vi"; bấm vào thì mở bàn phím tiếng Việt tự vẽ
- *  - điền chữ thẳng vào ô nhập bằng ACTION_SET_TEXT (không cần root)
+ * Chạy song song với Sogou:
+ *  - Sogou hiện ở màn hình ngoài  -> bàn phím VietFlip phủ đúng lên khung Sogou
+ *    (app vẫn tự đẩy ô nhập lên vì Sogou thật sự đang mở bên dưới)
+ *  - Sogou ẩn                     -> VietFlip ẩn theo
+ *  - Bấm Xong / ✕                 -> đóng Sogou bằng phím Back, VietFlip ẩn theo
+ * Chữ được điền thẳng vào ô nhập bằng ACTION_SET_TEXT (không cần root).
  */
 public class VietKeyService extends AccessibilityService implements KeyboardPanel.Listener {
 
@@ -44,36 +42,33 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private final VietEngine engine = new VietEngine();
 
     private AccessibilityNodeInfo target;
+    private String baseText = "";
+    private boolean directOk = true;
+
     private int overlayDisplay = -1;
     private WindowManager wm;
     private Context wctx;
-
-    private TextView bubble;
-    private WindowManager.LayoutParams bubbleLp;
-    private int bubbleX = -1, bubbleY = -1;
-
     private KeyboardPanel panel;
     private WindowManager.LayoutParams panelLp;
-    private String baseText = "";
-    private boolean directOk = true;
-    private boolean sysImeHidden = false;
-    private AccessibilityNodeInfo lastForcedFor;
-    private AccessibilityNodeInfo dismissedFor;
 
-    private final Runnable check = this::checkFocus;
-    private final Runnable relayout = this::relayoutPanel;
+    /** Người dùng bấm "dùng Sogou": tạm không phủ cho tới khi Sogou đóng. */
+    private boolean pausedUntilImeCloses = false;
 
-    @Override
-    public void onConfigurationChanged(android.content.res.Configuration c) {
-        super.onConfigurationChanged(c);
-        handler.postDelayed(relayout, 200);
-    }
+    private final Runnable sync = this::sync;
+    private final Runnable poll = new Runnable() {
+        @Override public void run() {
+            sync();
+            if (panel != null) handler.postDelayed(this, 700);
+        }
+    };
 
     // ---------------- vòng đời ----------------
 
     @Override
     protected void onServiceConnected() {
         super.onServiceConnected();
+        // Bản cũ có thể đã ẩn bàn phím hệ thống: trả về bình thường
+        try { getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO); } catch (Exception ignored) {}
         Log.i(TAG, "service connected");
     }
 
@@ -82,9 +77,14 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     @Override
     public void onDestroy() {
-        removeAll();
-        restoreSysIme();
+        hidePanel();
         super.onDestroy();
+    }
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        handler.postDelayed(sync, 200);
     }
 
     @Override
@@ -92,68 +92,78 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         if (e == null) return;
         CharSequence pkg = e.getPackageName();
         if (pkg != null && getPackageName().contentEquals(pkg)) return;
-
-        if (panel != null) {
-            // Người dùng chạm sang ô nhập khác thì đóng bàn phím để làm lại từ đầu
-            if (e.getEventType() == AccessibilityEvent.TYPE_VIEW_FOCUSED) {
-                AccessibilityNodeInfo src = e.getSource();
-                if (src != null && src.isEditable() && target != null && !src.equals(target)) {
-                    onDone();
-                    return;
-                }
-            }
-            if (e.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED
-                    || e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
-                handler.removeCallbacks(relayout);
-                handler.postDelayed(relayout, 150);
-            }
-            return;
-        }
-        if (e.getEventType() == AccessibilityEvent.TYPE_VIEW_CLICKED) {
-            AccessibilityNodeInfo src = e.getSource();
-            if (src != null && src.isEditable()) dismissedFor = null; // chạm lại ô nhập thì mở lại bàn phím
-        }
-        handler.removeCallbacks(check);
-        handler.postDelayed(check, 120);
+        handler.removeCallbacks(sync);
+        handler.postDelayed(sync, 60);
     }
 
-    // ---------------- tìm ô nhập ----------------
+    // ---------------- đồng bộ với Sogou ----------------
 
-    private void checkFocus() {
-        if (panel != null) return;
+    private static final class Ime {
+        final int display; final Rect bounds;
+        Ime(int d, Rect b) { display = d; bounds = b; }
+    }
+
+    private void sync() {
+        Ime ime = findIme();
+        if (ime == null) {
+            pausedUntilImeCloses = false;
+            hidePanel();
+            return;
+        }
+        if (pausedUntilImeCloses || !displayAllowed(ime.display)) {
+            hidePanel();
+            return;
+        }
         AccessibilityNodeInfo f = findInputFocus();
         if (f == null || !f.isEditable() || isOwn(f)) {
-            hideBubble();
-            restoreSysIme();
+            hidePanel();
             return;
         }
-        int display = displayOf(f);
-        Log.i(TAG, "focus in " + f.getPackageName() + " display=" + display + " allowed=" + displayAllowed(display));
-        if (!displayAllowed(display)) {
-            hideBubble();
-            restoreSysIme();
-            return;
+        if (target == null || !f.equals(target) || panel == null) {
+            startEditing(f);
+        } else {
+            target = f;
         }
+        showPanel(ime);
+    }
+
+    /** Ô nhập mới (hoặc mở lại): lấy chữ đang có làm gốc. */
+    private void startEditing(AccessibilityNodeInfo f) {
         target = f;
-        maybeForceIme(f);
-        if (!ensureOverlay(display)) {
-            Log.e(TAG, "ensureOverlay failed for display " + display);
-            restoreSysIme();
-            return;
+        CharSequence t = f.getText();
+        baseText = (t == null || f.isShowingHintText()) ? "" : t.toString();
+        directOk = true;
+        engine.reset();
+        engine.setMethod(Prefs.method(this));
+        engine.setVietnamese(true);
+        if (panel != null) {
+            panel.setPreview("");
+            panel.setStatus(null);
         }
-        if (Prefs.autoOpen(this) && !f.equals(dismissedFor)) openPanel();
-        else showBubble();
+    }
+
+    private Ime findIme() {
+        try {
+            SparseArray<List<AccessibilityWindowInfo>> all = getWindowsOnAllDisplays();
+            for (int i = 0; i < all.size(); i++) {
+                for (AccessibilityWindowInfo w : all.valueAt(i)) {
+                    if (w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
+                    Rect b = new Rect();
+                    w.getBoundsInScreen(b);
+                    if (b.height() > dp(80) && b.width() > dp(80)) return new Ime(all.keyAt(i), b);
+                }
+            }
+        } catch (Exception ex) {
+            Log.w(TAG, "findIme", ex);
+        }
+        return null;
     }
 
     private AccessibilityNodeInfo findInputFocus() {
-        AccessibilityNodeInfo f = null;
         try {
-            f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
-        } catch (Exception ignored) {}
-        if (f != null) return f;
-        // Dự phòng: duyệt cửa sổ trên mọi màn hình
-        try {
-            android.util.SparseArray<List<AccessibilityWindowInfo>> all = getWindowsOnAllDisplays();
+            AccessibilityNodeInfo f = findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            if (f != null) return f;
+            SparseArray<List<AccessibilityWindowInfo>> all = getWindowsOnAllDisplays();
             for (int i = 0; i < all.size(); i++) {
                 for (AccessibilityWindowInfo w : all.valueAt(i)) {
                     AccessibilityNodeInfo root = w.getRoot();
@@ -173,12 +183,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         return p != null && getPackageName().contentEquals(p);
     }
 
-    private int displayOf(AccessibilityNodeInfo n) {
-        AccessibilityWindowInfo w = n.getWindow();
-        return w != null ? w.getDisplayId() : Display.DEFAULT_DISPLAY;
-    }
-
-    /** Màn hình ngoài của Mix Flip gần vuông (1208x1392), màn hình trong thì dài. */
+    /** Màn hình ngoài của Mix Flip gần vuông; màn hình trong thì dài. */
     private boolean displayAllowed(int displayId) {
         if (!Prefs.coverOnly(this)) return true;
         Display d = getSystemService(DisplayManager.class).getDisplay(displayId);
@@ -189,11 +194,11 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         return ratio >= 0.7f;
     }
 
-    // ---------------- cửa sổ nổi ----------------
+    // ---------------- cửa sổ phủ ----------------
 
     private boolean ensureOverlay(int displayId) {
         if (wm != null && overlayDisplay == displayId) return true;
-        removeAll();
+        removePanelView();
         Display d = getSystemService(DisplayManager.class).getDisplay(displayId);
         if (d == null) return false;
         try {
@@ -208,274 +213,110 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         }
     }
 
-    @SuppressLint("ClickableViewAccessibility")
-    private void showBubble() {
-        if (wm == null) return;
-        if (bubble == null) {
-            bubble = new TextView(wctx);
-            bubble.setText("Vi");
-            bubble.setTextColor(Color.WHITE);
-            bubble.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
-            bubble.setGravity(Gravity.CENTER);
-            GradientDrawable bg = new GradientDrawable();
-            bg.setShape(GradientDrawable.OVAL);
-            bg.setColor(Color.parseColor("#E61A73E8"));
-            bubble.setBackground(bg);
-            bubble.setElevation(dp(6));
-
-            int size = dp(48);
-            bubbleLp = baseParams(size, size);
-            bubbleLp.gravity = Gravity.TOP | Gravity.START;
-            Point s = displaySize();
-            bubbleLp.x = bubbleX >= 0 ? bubbleX : s.x - size - dp(8);
-            bubbleLp.y = bubbleY >= 0 ? bubbleY : s.y / 2;
-
-            final float[] down = new float[4];
-            final boolean[] moved = new boolean[1];
-            bubble.setOnTouchListener((v, ev) -> {
-                switch (ev.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        down[0] = ev.getRawX(); down[1] = ev.getRawY();
-                        down[2] = bubbleLp.x; down[3] = bubbleLp.y;
-                        moved[0] = false;
-                        return true;
-                    case MotionEvent.ACTION_MOVE:
-                        float dx = ev.getRawX() - down[0], dy = ev.getRawY() - down[1];
-                        if (Math.abs(dx) + Math.abs(dy) > dp(6)) moved[0] = true;
-                        if (moved[0]) {
-                            bubbleLp.x = (int) (down[2] + dx);
-                            bubbleLp.y = (int) (down[3] + dy);
-                            bubbleX = bubbleLp.x; bubbleY = bubbleLp.y;
-                            safeUpdate(bubble, bubbleLp);
-                        }
-                        return true;
-                    case MotionEvent.ACTION_UP:
-                        if (!moved[0]) openPanel();
-                        return true;
-                }
-                return false;
-            });
-        }
-        if (bubble.getParent() == null) {
-            if (safeAdd(bubble, bubbleLp)) { if (Prefs.hideSysIme(this)) hideSysIme(); }
-            else restoreSysIme();
-        }
-    }
-
-    private void hideBubble() {
-        if (bubble != null && bubble.getParent() != null) safeRemove(bubble);
-    }
-
-    private void openPanel() {
-        if (target == null || wm == null) return;
-        target.refresh();
-        CharSequence t = target.getText();
-        baseText = (t == null || target.isShowingHintText()) ? "" : t.toString();
-        directOk = true;
-        engine.reset();
-        engine.setMethod(Prefs.method(this));
-        engine.setVietnamese(true);
-
-        hideBubble();
-        if (Prefs.pushUp(this)) {
-            // Để Sogou hiện bên dưới: app sẽ tự đẩy ô nhập lên, bàn phím VietFlip phủ đúng lên Sogou
-            restoreSysIme();
-            if (findImeBounds() == null) {
-                target.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-            }
-        } else {
-            hideSysIme();
-        }
-
-        WindowManager.LayoutParams lp = panelParams();
-        panel = new KeyboardPanel(wctx, this, lp.width, lp.height);
-        panel.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
-        panel.setVietnamese(true);
-        panelLp = lp;
-        if (!safeAdd(panel, lp)) {
-            panel = null;
-            restoreSysIme();
-            return;
-        }
-        panel.setPreview("");
-        // Sogou hiện lên trễ một chút, canh lại vị trí cho khớp
-        handler.postDelayed(relayout, 250);
-        handler.postDelayed(relayout, 600);
-        handler.postDelayed(relayout, 1200);
-    }
-
     /**
-     * Màn hình dọc: bàn phím nằm gọn trong khung cửa sổ của app (giống Sogou).
-     * Màn hình ngang: trải hết chiều rộng màn hình.
+     * Khung bàn phím = khung Sogou. Khi cầm dọc, cắt theo bề ngang của cửa sổ app
+     * (Sogou thật chỉ vẽ trong phần app, phần còn lại của cửa sổ Sogou là trong suốt).
      */
-    private WindowManager.LayoutParams panelParams() {
-        Point s = displaySize();
+    private Rect panelBounds(Ime ime) {
+        Rect r = new Rect(ime.bounds);
+        Point s = displaySize(ime.display);
         boolean landscape = s.x > s.y;
-        Rect r = new Rect(0, 0, s.x, s.y);
         if (!landscape && target != null) {
             AccessibilityWindowInfo w = target.getWindow();
             if (w != null) {
-                Rect b = new Rect();
-                w.getBoundsInScreen(b);
-                if (b.width() > dp(120) && b.height() > dp(200)) r = b;
+                Rect app = new Rect();
+                w.getBoundsInScreen(app);
+                if (app.width() > dp(120) && app.width() < r.width()) {
+                    r.left = Math.max(r.left, app.left);
+                    r.right = Math.min(r.right, app.right);
+                }
             }
         }
-        if (Prefs.pushUp(this)) {
-            Rect ime = findImeBounds();
-            if (ime != null) {
-                WindowManager.LayoutParams lp = baseParams(ime.width(), ime.height());
-                lp.gravity = Gravity.BOTTOM | Gravity.START;
-                lp.x = Math.max(0, ime.left);
-                lp.y = Math.max(0, s.y - ime.bottom);
-                Log.i(TAG, "panel over IME " + ime + " display=" + s.x + "x" + s.y);
-                return lp;
-            }
-        }
-        int pct = Prefs.heightPct(this);
-        int h = Math.max(dp(180), Math.min(r.height(), s.y) * pct / 100);
-        int width = landscape ? s.x : r.width();
-        WindowManager.LayoutParams lp = baseParams(width, h);
-        lp.gravity = Gravity.BOTTOM | Gravity.START;
-        lp.x = landscape ? 0 : Math.max(0, r.left);
-        lp.y = landscape ? 0 : Math.max(0, s.y - r.bottom);
-        Log.i(TAG, "panel bounds app=" + r + " display=" + s.x + "x" + s.y
-                + " -> " + width + "x" + h + " at x=" + lp.x + " y=" + lp.y);
-        return lp;
+        return r;
     }
 
-    /** Khung cửa sổ bàn phím hệ thống (Sogou) trên màn hình đang dùng, nếu đang hiện. */
-    private Rect findImeBounds() {
-        try {
-            android.util.SparseArray<List<AccessibilityWindowInfo>> all = getWindowsOnAllDisplays();
-            List<AccessibilityWindowInfo> ws = all.get(overlayDisplay);
-            if (ws == null) return null;
-            for (AccessibilityWindowInfo w : ws) {
-                if (w.getType() != AccessibilityWindowInfo.TYPE_INPUT_METHOD) continue;
-                Rect b = new Rect();
-                w.getBoundsInScreen(b);
-                if (b.height() > dp(100) && b.width() > dp(100)) return b;
-            }
-        } catch (Exception ex) {
-            Log.w(TAG, "findImeBounds", ex);
-        }
-        return null;
-    }
-
-    /** Khung app thay đổi (xoay màn hình, kéo widget...) thì đặt lại vị trí bàn phím. */
-    private void relayoutPanel() {
-        if (panel == null || panel.getParent() == null || wm == null) return;
-        if (target != null) target.refresh();
-        WindowManager.LayoutParams n = panelParams();
-        if (panelLp != null && n.width == panelLp.width && n.height == panelLp.height
-                && n.x == panelLp.x && n.y == panelLp.y) return;
-        n.type = panelLp != null ? panelLp.type : n.type;
-        panelLp = n;
-        panel.resizeFor(n.width, n.height);
-        safeUpdate(panel, n);
-    }
-
-    private void closePanel() {
-        dismissedFor = target;
-        if (panel != null) safeRemove(panel);
-        panel = null;
-        if (Prefs.pushUp(this)) hideSysIme();       // cất Sogou đang nằm bên dưới
-        else if (!Prefs.hideSysIme(this)) restoreSysIme();
-        handler.postDelayed(check, 300);
-    }
-
-    private WindowManager.LayoutParams baseParams(int w, int h) {
+    private void showPanel(Ime ime) {
+        if (!ensureOverlay(ime.display)) return;
+        Rect r = panelBounds(ime);
+        Point s = displaySize(ime.display);
         WindowManager.LayoutParams lp = new WindowManager.LayoutParams(
-                w, h,
+                r.width(), r.height(),
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-                // Không lấy focus để ô nhập của app kia vẫn giữ con trỏ
+                // Không lấy focus để ô nhập của app vẫn giữ con trỏ
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
                         | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
-                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-                PixelFormat.TRANSLUCENT);
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN
+                        | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.OPAQUE);
+        lp.gravity = Gravity.TOP | Gravity.START;
+        lp.x = r.left;
+        lp.y = r.top;
         lp.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS;
-        return lp;
+
+        if (panel == null) {
+            panel = new KeyboardPanel(wctx, this, r.width(), r.height());
+            panel.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
+            panel.setVietnamese(engine.isVietnamese());
+            panel.setPreview(engine.getText());
+            if (!add(panel, lp)) { panel = null; return; }
+            panelLp = lp;
+            Log.i(TAG, "panel shown ime=" + ime.bounds + " -> " + r + " display=" + s.x + "x" + s.y);
+            handler.removeCallbacks(poll);
+            handler.postDelayed(poll, 700);
+            return;
+        }
+        if (panelLp != null && panelLp.x == lp.x && panelLp.y == lp.y
+                && panelLp.width == lp.width && panelLp.height == lp.height) return;
+        lp.type = panelLp != null ? panelLp.type : lp.type;
+        panelLp = lp;
+        panel.resizeFor(r.width(), r.height());
+        try { wm.updateViewLayout(panel, lp); } catch (Exception ignored) {}
+        Log.i(TAG, "panel moved -> " + r);
     }
 
-    private Point displaySize() {
-        Point p = new Point();
-        Display d = getSystemService(DisplayManager.class).getDisplay(overlayDisplay);
-        if (d != null) d.getRealSize(p);
-        else { p.x = 1080; p.y = 1200; }
-        return p;
+    private void hidePanel() {
+        removePanelView();
+        target = null;
     }
 
-    /** Thêm cửa sổ nổi; nếu HyperOS chặn kiểu cửa sổ trợ năng thì thử kiểu "hiển thị trên ứng dụng khác". */
-    private boolean safeAdd(View v, WindowManager.LayoutParams lp) {
+    private void removePanelView() {
+        handler.removeCallbacks(poll);
+        if (panel != null && wm != null) {
+            try { wm.removeViewImmediate(panel); } catch (Exception ignored) {}
+        }
+        panel = null;
+        panelLp = null;
+    }
+
+    private boolean add(View v, WindowManager.LayoutParams lp) {
         try {
             wm.addView(v, lp);
-            Log.i(TAG, "addView OK type=" + lp.type + " display=" + overlayDisplay + " size=" + lp.width + "x" + lp.height);
             return true;
         } catch (Exception ex) {
-            Log.e(TAG, "addView failed type=" + lp.type, ex);
+            Log.e(TAG, "addView accessibility overlay failed", ex);
         }
-        if (lp.type != WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY && Settings.canDrawOverlays(this)) {
+        if (Settings.canDrawOverlays(this)) {
             try {
                 Display d = getSystemService(DisplayManager.class).getDisplay(overlayDisplay);
                 Context c = createWindowContext(d, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY, null);
                 lp.type = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY;
-                c.getSystemService(WindowManager.class).addView(v, lp);
-                wm = c.getSystemService(WindowManager.class);
-                Log.i(TAG, "addView OK with APPLICATION_OVERLAY");
+                WindowManager w2 = c.getSystemService(WindowManager.class);
+                w2.addView(v, lp);
+                wm = w2;
                 return true;
             } catch (Exception ex) {
-                Log.e(TAG, "addView APPLICATION_OVERLAY failed", ex);
+                Log.e(TAG, "addView application overlay failed", ex);
             }
         }
-        toast("VietFlipKey không hiện được bàn phím trên màn hình này. Hãy gửi log cho người hỗ trợ.");
+        toast("VietFlipKey không phủ được lên bàn phím trên màn hình này.");
         return false;
     }
 
-    private void safeUpdate(View v, WindowManager.LayoutParams lp) {
-        try { wm.updateViewLayout(v, lp); } catch (Exception ignored) {}
-    }
-
-    private void safeRemove(View v) {
-        try { wm.removeViewImmediate(v); } catch (Exception ignored) {}
-    }
-
-    private void removeAll() {
-        if (wm != null) {
-            if (bubble != null && bubble.getParent() != null) safeRemove(bubble);
-            if (panel != null && panel.getParent() != null) safeRemove(panel);
-        }
-        bubble = null;
-        panel = null;
-        wm = null;
-        wctx = null;
-        overlayDisplay = -1;
-    }
-
-    // ---------------- bàn phím hệ thống ----------------
-
-    private void hideSysIme() {
-        try {
-            getSoftKeyboardController().setShowMode(SHOW_MODE_HIDDEN);
-            sysImeHidden = true;
-        } catch (Exception ex) { Log.w(TAG, "hideSysIme", ex); }
-    }
-
-    private void restoreSysIme() {
-        if (!sysImeHidden) return;
-        try {
-            getSoftKeyboardController().setShowMode(SHOW_MODE_AUTO);
-        } catch (Exception ignored) {}
-        sysImeHidden = false;
-    }
-
-    /** Thử nghiệm: yêu cầu hệ thống chuyển sang bàn phím khác (Laban/Gboard). */
-    private void maybeForceIme(AccessibilityNodeInfo f) {
-        if (!Prefs.forceIme(this)) return;
-        if (f.equals(lastForcedFor)) return;
-        lastForcedFor = f;
-        try {
-            boolean ok = getSoftKeyboardController().switchToInputMethod(Prefs.forceImeId(this));
-            Log.i(TAG, "switchToInputMethod -> " + ok);
-        } catch (Exception ex) { Log.w(TAG, "switchToInputMethod", ex); }
+    private Point displaySize(int displayId) {
+        Point p = new Point(1080, 1200);
+        Display d = getSystemService(DisplayManager.class).getDisplay(displayId);
+        if (d != null) d.getRealSize(p);
+        return p;
     }
 
     // ---------------- KeyboardPanel.Listener ----------------
@@ -495,6 +336,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         push();
     }
 
+    /** Xong: đóng Sogou (phím Back). VietFlip tự ẩn theo. */
     @Override
     public void onDone() {
         if (!directOk) {
@@ -505,12 +347,15 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 toast("Đã chép chữ. Nhấn giữ ô nhập rồi chọn Dán.");
             }
         }
-        closePanel();
+        hidePanel();
+        if (findIme() != null) performGlobalAction(GLOBAL_ACTION_BACK);
     }
 
+    /** ✕: tạm dùng Sogou cho tới khi Sogou đóng. */
     @Override
     public void onClose() {
-        closePanel();
+        pausedUntilImeCloses = true;
+        hidePanel();
     }
 
     @Override
@@ -535,17 +380,14 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         target.refresh();
         Bundle args = new Bundle();
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full);
-        boolean ok = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-        if (ok) {
+        if (target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) {
             Bundle sel = new Bundle();
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, full.length());
             sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, full.length());
             target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
         } else {
             directOk = false;
-            if (panel != null) {
-                panel.setStatus("App này không cho điền trực tiếp. Gõ xong bấm Xong để chép rồi dán.");
-            }
+            if (panel != null) panel.setStatus("App này không cho điền trực tiếp. Gõ xong bấm Xong để chép rồi dán.");
         }
     }
 
