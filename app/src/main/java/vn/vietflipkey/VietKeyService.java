@@ -8,6 +8,7 @@ import android.content.Context;
 import android.graphics.Color;
 import android.graphics.PixelFormat;
 import android.graphics.Point;
+import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.hardware.display.DisplayManager;
 import android.os.Bundle;
@@ -52,6 +53,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private int bubbleX = -1, bubbleY = -1;
 
     private KeyboardPanel panel;
+    private WindowManager.LayoutParams panelLp;
     private String baseText = "";
     private boolean directOk = true;
     private boolean sysImeHidden = false;
@@ -59,6 +61,13 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private AccessibilityNodeInfo dismissedFor;
 
     private final Runnable check = this::checkFocus;
+    private final Runnable relayout = this::relayoutPanel;
+
+    @Override
+    public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        handler.postDelayed(relayout, 200);
+    }
 
     // ---------------- vòng đời ----------------
 
@@ -90,7 +99,13 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 AccessibilityNodeInfo src = e.getSource();
                 if (src != null && src.isEditable() && target != null && !src.equals(target)) {
                     onDone();
+                    return;
                 }
+            }
+            if (e.getEventType() == AccessibilityEvent.TYPE_WINDOWS_CHANGED
+                    || e.getEventType() == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+                handler.removeCallbacks(relayout);
+                handler.postDelayed(relayout, 150);
             }
             return;
         }
@@ -260,19 +275,58 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         hideBubble();
         hideSysIme();
 
-        Point s = displaySize();
-        int h = Math.max(dp(220), s.y * Prefs.heightPct(this) / 100);
-        panel = new KeyboardPanel(wctx, this, h);
+        WindowManager.LayoutParams lp = panelParams();
+        panel = new KeyboardPanel(wctx, this, lp.width, lp.height);
         panel.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
         panel.setVietnamese(true);
-        WindowManager.LayoutParams lp = baseParams(WindowManager.LayoutParams.MATCH_PARENT, h);
-        lp.gravity = Gravity.BOTTOM;
+        panelLp = lp;
         if (!safeAdd(panel, lp)) {
             panel = null;
             restoreSysIme();
             return;
         }
         panel.setPreview("");
+    }
+
+    /**
+     * Màn hình dọc: bàn phím nằm gọn trong khung cửa sổ của app (giống Sogou).
+     * Màn hình ngang: trải hết chiều rộng màn hình.
+     */
+    private WindowManager.LayoutParams panelParams() {
+        Point s = displaySize();
+        boolean landscape = s.x > s.y;
+        Rect r = new Rect(0, 0, s.x, s.y);
+        if (!landscape && target != null) {
+            AccessibilityWindowInfo w = target.getWindow();
+            if (w != null) {
+                Rect b = new Rect();
+                w.getBoundsInScreen(b);
+                if (b.width() > dp(120) && b.height() > dp(200)) r = b;
+            }
+        }
+        int pct = Prefs.heightPct(this);
+        int h = Math.max(dp(180), Math.min(r.height(), s.y) * pct / 100);
+        int width = landscape ? s.x : r.width();
+        WindowManager.LayoutParams lp = baseParams(width, h);
+        lp.gravity = Gravity.BOTTOM | Gravity.START;
+        lp.x = landscape ? 0 : Math.max(0, r.left);
+        lp.y = landscape ? 0 : Math.max(0, s.y - r.bottom);
+        Log.i(TAG, "panel bounds app=" + r + " display=" + s.x + "x" + s.y
+                + " -> " + width + "x" + h + " at x=" + lp.x + " y=" + lp.y);
+        return lp;
+    }
+
+    /** Khung app thay đổi (xoay màn hình, kéo widget...) thì đặt lại vị trí bàn phím. */
+    private void relayoutPanel() {
+        if (panel == null || panel.getParent() == null || wm == null) return;
+        if (target != null) target.refresh();
+        WindowManager.LayoutParams n = panelParams();
+        if (panelLp != null && n.width == panelLp.width && n.height == panelLp.height
+                && n.x == panelLp.x && n.y == panelLp.y) return;
+        n.type = panelLp != null ? panelLp.type : n.type;
+        panelLp = n;
+        panel.resizeFor(n.width, n.height);
+        safeUpdate(panel, n);
     }
 
     private void closePanel() {

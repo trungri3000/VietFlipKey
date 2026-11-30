@@ -63,13 +63,12 @@ public final class KeyboardPanel extends LinearLayout {
     private boolean vietnamese = true;
 
     /** Cỡ chữ phím (px), tính theo chiều cao bàn phím để vừa màn hình ngoài như Sogou. */
-    private final float keyTextPx;
+    private float keyTextPx;
 
-    public KeyboardPanel(Context ctx, Listener l, int panelHeightPx) {
+    public KeyboardPanel(Context ctx, Listener l, int panelWidthPx, int panelHeightPx) {
         super(ctx);
         listener = l;
-        float rowH = Math.max(1, (panelHeightPx - dp(48)) / 5f);
-        keyTextPx = rowH * 0.42f;
+        keyTextPx = textSizeFor(panelWidthPx, panelHeightPx);
         setOrientation(VERTICAL);
         setBackgroundColor(BG);
         int p = dp(4);
@@ -107,6 +106,19 @@ public final class KeyboardPanel extends LinearLayout {
         keyArea.setOrientation(VERTICAL);
         addView(keyArea, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f));
         buildKeys();
+    }
+
+    /** Cỡ chữ theo cả chiều cao hàng phím lẫn chiều rộng phím (10 phím/hàng). */
+    private float textSizeFor(int w, int h) {
+        float rowH = Math.max(1, (h - dp(48)) / 5f);
+        float keyW = Math.max(1, w / 10f);
+        return Math.min(rowH * 0.42f, keyW * 0.5f);
+    }
+
+    /** Gọi khi khung app đổi kích thước (xoay màn hình, đổi kích thước cửa sổ). */
+    public void resizeFor(int w, int h) {
+        float n = textSizeFor(w, h);
+        if (Math.abs(n - keyTextPx) > 0.5f) { keyTextPx = n; buildKeys(); }
     }
 
     public void setPreview(String text) { preview.setText(text); }
