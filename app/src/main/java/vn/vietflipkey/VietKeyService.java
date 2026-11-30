@@ -218,6 +218,30 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         engine.reset();
         engine.setMethod(Prefs.method(this));
         engine.setVietnamese(true);
+        applyEngineSettings();
+    }
+
+    private void applyEngineSettings() {
+        engine.setAutoRestore(Prefs.autoRestore(this));
+        engine.setModernTone(Prefs.modernTone(this));
+    }
+
+    /** Tự viết hoa: bật shift khi con trỏ ở đầu ô nhập hoặc sau . ! ? và dấu cách. */
+    private void updateAutoShift() {
+        if (panel == null) return;
+        if (!Prefs.autoCap(this)) { panel.setAutoShift(false); return; }
+        if (engine.hasPendingWord()) { panel.setAutoShift(false); return; }
+        String text = baseText + engine.getText();
+        boolean want;
+        int n = text.length();
+        if (text.trim().isEmpty()) want = true;
+        else if (text.charAt(n - 1) == '\n') want = true;
+        else if (text.charAt(n - 1) == ' ') {
+            int i = n - 1;
+            while (i >= 0 && text.charAt(i) == ' ') i--;
+            want = i >= 0 && ".!?".indexOf(text.charAt(i)) >= 0;
+        } else want = false;
+        panel.setAutoShift(want);
     }
 
     private Ime findIme() {
@@ -355,6 +379,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 p = cachedPanel;
                 if (cachedW != r.width() || cachedH != r.height()) p.resizeFor(r.width(), r.height());
                 p.resetLayout();
+                p.reloadSettings();   // có thể đã đổi giao diện/cài đặt ở màn hình cài đặt
             } else {
                 p = new KeyboardPanel(wctx, this, r.width(), r.height());
             }
@@ -372,6 +397,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             p.animate().translationY(0).setDuration(ANIM_IN_MS)
                     .setInterpolator(new DecelerateInterpolator()).start();
             Log.i(TAG, "panel shown ime=" + ime.bounds + " -> " + r);
+            updateAutoShift();
             handler.removeCallbacks(poll);
             handler.postDelayed(poll, 1000);
             return;
@@ -453,10 +479,35 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     // ---------------- KeyboardPanel.Listener ----------------
 
+    private long lastSpaceAt = 0;
+
     @Override
     public void onChar(char c) {
+        if (c == ' ' && Prefs.doubleSpace(this) && doubleSpacePeriod()) {
+            lastSpaceAt = 0;
+            push();
+            return;
+        }
         engine.type(c);
+        lastSpaceAt = c == ' ' ? android.os.SystemClock.uptimeMillis() : 0;
         push();
+    }
+
+    /** Nhấn đúp dấu cách: "chào " + " " -> "chào. " */
+    private boolean doubleSpacePeriod() {
+        if (lastSpaceAt == 0 || android.os.SystemClock.uptimeMillis() - lastSpaceAt > 450) return false;
+        String text = baseText + engine.getText();
+        int n = text.length();
+        if (n < 2 || text.charAt(n - 1) != ' ' || !Character.isLetterOrDigit(text.charAt(n - 2))) return false;
+        if (engine.getText().endsWith(" ")) {
+            engine.backspace();
+            engine.typeText(". ");
+        } else if (engine.isEmpty()) {
+            baseText = baseText.substring(0, baseText.length() - 1) + ". ";
+        } else {
+            return false;
+        }
+        return true;
     }
 
     @Override
@@ -467,6 +518,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     @Override
     public void onBackspace() {
+        lastSpaceAt = 0;
         if (!engine.backspace() && !baseText.isEmpty()) {
             int n = baseText.length();
             while (n > 0 && baseText.charAt(n - 1) == '️') n--;
@@ -526,6 +578,13 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         }
     }
 
+    /** Người dùng đổi cài đặt trong bàn phím. */
+    @Override
+    public void onSettingsChanged() {
+        applyEngineSettings();
+        updateAutoShift();
+    }
+
     /** 🎤 / GIF: tạm nhường cho Sogou (giọng nói, GIF, biểu cảm) tới lần mở bàn phím sau. */
     @Override
     public void onUseSogou() {
@@ -555,6 +614,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     /** Gửi chữ sang luồng nền; nếu gõ nhanh thì chỉ gửi bản mới nhất. */
     private void push() {
+        updateAutoShift();
         if (!directOk || target == null || io == null) return;
         String full = baseText + engine.getText();
         boolean schedule;

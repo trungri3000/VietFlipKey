@@ -76,9 +76,18 @@ public class MainActivity extends Activity {
                 sp.edit().putInt(Prefs.METHOD, id == 2 ? VietEngine.VNI : VietEngine.TELEX).apply());
         root.addView(method);
 
-        section("Hoạt động");
-        root.addView(check("Chỉ hiện ở màn hình ngoài (màn hình gần vuông)", Prefs.COVER_ONLY, Prefs.coverOnly(this)));
-        root.addView(text("Bàn phím VietFlip tự phủ lên Sogou mỗi khi Sogou bật lên. Bấm Xong để đóng bàn phím, bấm ✕ để tạm dùng Sogou.", 13));
+        section("Giao diện");
+        RadioGroup themes = new RadioGroup(this);
+        for (int i = 0; i < Theme.ALL.length; i++) themes.addView(radio(Theme.ALL[i].name, 200 + i));
+        themes.check(200 + Prefs.theme(this));
+        themes.setOnCheckedChangeListener((g, id) -> sp.edit().putInt(Prefs.THEME, id - 200).apply());
+        root.addView(themes);
+
+        section("Tự động");
+        for (Object[] t : Prefs.TOGGLES) {
+            root.addView(check((String) t[1], (String) t[0], sp.getBoolean((String) t[0], (Boolean) t[2])));
+        }
+        root.addView(text("Các cài đặt này cũng chỉnh được ngay trên bàn phím: bấm ⚙ ở thanh trên cùng.", 13));
 
         section("Thử gõ");
         EditText test = new EditText(this);

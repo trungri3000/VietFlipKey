@@ -24,7 +24,11 @@ public final class VietEngine {
     private static final char[] T_BASE = {'a', 'a', 'a', 'e', 'e', 'i', 'o', 'o', 'o', 'u', 'u', 'y'};
     private static final int[] T_MARK = {0, 1, 2, 0, 1, 0, 0, 1, 2, 0, 2, 0};
 
+    /** Kiểu bỏ dấu mới: hoà, khoẻ, thuỷ (mặc định kiểu cũ: hòa, khỏe, thủy). */
+    static volatile boolean modernTone = false;
+
     private int method = TELEX;
+    private boolean autoRestore = true;
     private boolean vietnamese = true;
     private final StringBuilder committed = new StringBuilder();
     private final StringBuilder raw = new StringBuilder();
@@ -35,6 +39,13 @@ public final class VietEngine {
     public int getMethod() { return method; }
     public void setVietnamese(boolean v) { commitWord(); vietnamese = v; }
     public boolean isVietnamese() { return vietnamese; }
+
+    public void setModernTone(boolean v) { modernTone = v; }
+    public void setAutoRestore(boolean v) { autoRestore = v; }
+
+    /** Chữ đã chốt (không tính từ đang gõ dở) - dùng cho tự viết hoa. */
+    public String committedText() { return committed.toString(); }
+    public boolean hasPendingWord() { return raw.length() > 0; }
 
     public void reset() { committed.setLength(0); raw.setLength(0); }
 
@@ -79,9 +90,73 @@ public final class VietEngine {
 
     private void commitWord() {
         if (raw.length() > 0) {
-            committed.append(render(raw.toString(), method));
+            String keys = raw.toString();
+            String out = render(keys, method);
+            // Tự khôi phục: gõ từ tiếng Anh (vd "case" -> "cáe") thì trả lại đúng phím đã gõ
+            if (autoRestore && !out.equals(keys) && !isValidSyllable(out)) out = keys;
+            committed.append(out);
             raw.setLength(0);
         }
+    }
+
+    // ---------- kiểm tra âm tiết tiếng Việt ----------
+
+    private static final String[] INITIALS = {
+            "ngh", "ng", "gh", "gi", "kh", "nh", "ph", "qu", "th", "tr", "ch",
+            "b", "c", "d", "đ", "g", "h", "k", "l", "m", "n", "p", "r", "s", "t", "v", "x", ""
+    };
+    private static final java.util.Set<String> NUCLEI = new java.util.HashSet<>(java.util.Arrays.asList(
+            "a", "ă", "â", "e", "ê", "i", "o", "ô", "ơ", "u", "ư", "y",
+            "ai", "ao", "au", "ay", "âu", "ây", "eo", "êu", "ia", "iê", "iu", "oa", "oă", "oe", "oi", "ôi", "ơi",
+            "ua", "uâ", "uê", "ui", "uô", "uơ", "uy", "ưa", "ưi", "ươ", "ưu", "yê", "oo",
+            "iêu", "oai", "oay", "oao", "oeo", "uây", "uôi", "uya", "uyê", "uyu", "ươi", "ươu", "yêu", "uêu"));
+    private static final String[] FINALS = {"ng", "nh", "ch", "c", "m", "n", "p", "t", ""};
+
+    /** true nếu chữ là một âm tiết tiếng Việt hợp lệ (bỏ qua hoa/thường). */
+    static boolean isValidSyllable(String word) {
+        String w = word.toLowerCase(java.util.Locale.ROOT);
+        int tone = 0;
+        StringBuilder base = new StringBuilder();
+        for (int i = 0; i < w.length(); i++) {
+            char c = w.charAt(i);
+            boolean found = false;
+            for (int row = 0; row < TABLE.length && !found; row++) {
+                int t = TABLE[row].indexOf(c);
+                if (t < 0) continue;
+                found = true;
+                if (t > 0) { if (tone != 0) return false; tone = t; }
+                base.append(TABLE[row].charAt(0));
+            }
+            if (!found) {
+                if (c < 'a' || c > 'z') { if (c != 'đ') return false; }
+                base.append(c);
+            }
+        }
+        String b = base.toString();
+        for (String ini : INITIALS) {
+            if (!b.startsWith(ini)) continue;
+            String rest = b.substring(ini.length());
+            if (ini.equals("gi") && (rest.isEmpty() || !isVowelChar(rest.charAt(0)))) continue;
+            if (ini.equals("qu") && rest.isEmpty()) continue;
+            for (String fin : FINALS) {
+                if (!rest.endsWith(fin)) continue;
+                String nuc = rest.substring(0, rest.length() - fin.length());
+                if (nuc.isEmpty()) {
+                    // "gi" + phụ âm cuối: gìn, giết đã có nguyên âm; "gin" -> i là nguyên âm
+                    if (ini.equals("gi")) nuc = "i"; else continue;
+                }
+                if (!NUCLEI.contains(nuc)) continue;
+                // Phụ âm cuối c, ch, p, t chỉ đi với dấu sắc hoặc nặng
+                boolean stop = fin.equals("c") || fin.equals("ch") || fin.equals("p") || fin.equals("t");
+                if (stop && tone != 0 && tone != 1 && tone != 5) continue;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isVowelChar(char c) {
+        return "aăâeêioôơuưy".indexOf(c) >= 0;
     }
 
     /** Sau khi xoá dấu cách, cho phép sửa tiếp từ phía trước. */
@@ -260,7 +335,12 @@ public final class VietEngine {
         if (len == 1) return start;
         if (len >= 3) return start + 1;
         boolean finalConsonant = end + 1 < n;
-        return finalConsonant ? end : start;
+        if (finalConsonant) return end;
+        if (modernTone) {
+            char a = w.get(start).base, b = w.get(end).base;
+            if ((a == 'o' && (b == 'a' || b == 'e')) || (a == 'u' && b == 'y')) return end;
+        }
+        return start;
     }
 
     /** Chuyển chữ đã có dấu về chuỗi phím để sửa tiếp. */
