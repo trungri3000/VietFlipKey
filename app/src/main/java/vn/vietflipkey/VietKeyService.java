@@ -418,6 +418,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     }
 
     private void hidePanel(int durationMs) {
+        stopRecognizer();
         handler.removeCallbacks(poll);
         handler.removeCallbacks(quickCheck);
         quickPending = false;
@@ -583,6 +584,174 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     public void onSettingsChanged() {
         applyEngineSettings();
         updateAutoShift();
+    }
+
+    // ---------------- GIF riêng ----------------
+
+    /**
+     * Chèn GIF: chép ảnh vào bộ nhớ tạm rồi nhờ app dán (Messenger, Telegram... nhận ảnh dán).
+     * Nếu app dán ra đường dẫn chữ thì hoàn tác và chuyển sang gửi bằng chia sẻ.
+     * share = true: gửi thẳng bằng chia sẻ vào app đang mở.
+     */
+    @Override
+    public void onGif(String asset, boolean share) {
+        final AccessibilityNodeInfo t = target;
+        if (t == null || io == null) return;
+        android.net.Uri uri;
+        try {
+            java.io.File dir = new java.io.File(getCacheDir(), "gifs");
+            dir.mkdirs();
+            java.io.File f = new java.io.File(dir, asset.substring(asset.lastIndexOf('/') + 1));
+            if (!f.exists()) {
+                try (java.io.InputStream in = getAssets().open(asset);
+                     java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                    byte[] buf = new byte[16384];
+                    int n;
+                    while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+                }
+            }
+            uri = androidx.core.content.FileProvider.getUriForFile(this, getPackageName() + ".files", f);
+        } catch (Exception ex) {
+            Log.e(TAG, "gif", ex);
+            toast("Không mở được GIF.");
+            return;
+        }
+        CharSequence pkg = t.getPackageName();
+        if (pkg != null) grantUriPermission(pkg.toString(), uri, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (share) { shareGif(uri, pkg); return; }
+
+        ClipData clip = new ClipData("GIF", new String[]{"image/gif"}, new ClipData.Item(uri));
+        getSystemService(ClipboardManager.class).setPrimaryClip(clip);
+        final android.net.Uri u = uri;
+        io.post(() -> {
+            t.refresh();
+            CharSequence before = t.getText();
+            boolean ok = t.performAction(AccessibilityNodeInfo.ACTION_PASTE);
+            try { Thread.sleep(350); } catch (InterruptedException ignored) {}
+            t.refresh();
+            CharSequence after = t.getText();
+            boolean pastedAsText = after != null && after.toString().contains("content://");
+            if (pastedAsText) {
+                Bundle args = new Bundle();
+                args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        before == null || t.isShowingHintText() ? "" : before);
+                t.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
+            }
+            handler.post(() -> {
+                if (!ok || pastedAsText) {
+                    shareGif(u, pkg);
+                } else if (!gifHintShown) {
+                    gifHintShown = true;
+                    toast("Đã dán GIF. Nếu app không hiện ảnh, nhấn giữ GIF để gửi bằng chia sẻ.");
+                }
+            });
+        });
+    }
+
+    private boolean gifHintShown = false;
+
+    private void shareGif(android.net.Uri uri, CharSequence pkg) {
+        android.content.Intent send = new android.content.Intent(android.content.Intent.ACTION_SEND)
+                .setType("image/gif")
+                .putExtra(android.content.Intent.EXTRA_STREAM, uri)
+                .addFlags(android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+                        | android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+        send.setClipData(ClipData.newRawUri("GIF", uri));
+        android.app.ActivityOptions o = android.app.ActivityOptions.makeBasic();
+        if (overlayDisplay >= 0) o.setLaunchDisplayId(overlayDisplay);
+        try {
+            if (pkg != null) {
+                android.content.Intent direct = new android.content.Intent(send).setPackage(pkg.toString());
+                if (direct.resolveActivity(getPackageManager()) != null) {
+                    startActivity(direct, o.toBundle());
+                    return;
+                }
+            }
+            android.content.Intent chooser = android.content.Intent.createChooser(send, "Gửi GIF")
+                    .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(chooser, o.toBundle());
+        } catch (Exception ex) {
+            Log.e(TAG, "share gif", ex);
+            toast("App này không nhận GIF.");
+        }
+    }
+
+    // ---------------- giọng nói riêng ----------------
+
+    private android.speech.SpeechRecognizer recognizer;
+
+    @Override
+    public void onVoiceStart() {
+        if (panel == null) return;
+        if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO)
+                != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            toast("Mở app VietFlipKey và cấp quyền micro để dùng giọng nói.");
+            onOpenSettings();
+            return;
+        }
+        if (!android.speech.SpeechRecognizer.isRecognitionAvailable(this)) {
+            toast("Máy chưa có dịch vụ nhận dạng giọng nói (cần app Google).");
+            return;
+        }
+        stopRecognizer();
+        recognizer = android.speech.SpeechRecognizer.createSpeechRecognizer(this);
+        recognizer.setRecognitionListener(new android.speech.RecognitionListener() {
+            @Override public void onReadyForSpeech(Bundle b) { if (panel != null) panel.setVoiceText("Đang nghe... hãy nói tiếng Việt", true); }
+            @Override public void onBeginningOfSpeech() {}
+            @Override public void onRmsChanged(float v) {}
+            @Override public void onBufferReceived(byte[] b) {}
+            @Override public void onEndOfSpeech() { if (panel != null) panel.setVoiceText("Đang xử lý...", false); }
+            @Override public void onError(int error) {
+                String msg = error == android.speech.SpeechRecognizer.ERROR_NO_MATCH
+                        || error == android.speech.SpeechRecognizer.ERROR_SPEECH_TIMEOUT
+                        ? "Không nghe rõ, thử lại nhé." : "Lỗi giọng nói (" + error + ").";
+                toast(msg);
+                finishVoice();
+            }
+            @Override public void onResults(Bundle b) {
+                java.util.ArrayList<String> r = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                if (r != null && !r.isEmpty() && !r.get(0).trim().isEmpty()) {
+                    String text = r.get(0).trim();
+                    String cur = baseText + engine.getText();
+                    if (!cur.isEmpty() && !cur.endsWith(" ")) text = " " + text;
+                    engine.typeText(text);
+                    push();
+                }
+                finishVoice();
+            }
+            @Override public void onPartialResults(Bundle b) {
+                java.util.ArrayList<String> r = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
+                if (r != null && !r.isEmpty() && panel != null) panel.setVoiceText(r.get(0), true);
+            }
+            @Override public void onEvent(int t, Bundle b) {}
+        });
+        android.content.Intent i = new android.content.Intent(android.speech.RecognizerIntent.ACTION_RECOGNIZE_SPEECH)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE_MODEL, android.speech.RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                .putExtra(android.speech.RecognizerIntent.EXTRA_LANGUAGE, "vi-VN")
+                .putExtra(android.speech.RecognizerIntent.EXTRA_PARTIAL_RESULTS, true);
+        panel.showVoice();
+        recognizer.startListening(i);
+    }
+
+    @Override
+    public void onVoiceStop() {
+        // Dừng thu âm; kết quả vẫn được chèn khi nhận dạng xong
+        if (recognizer != null) {
+            recognizer.stopListening();
+            handler.postDelayed(() -> { if (recognizer != null) finishVoice(); }, 4000);
+        } else finishVoice();
+    }
+
+    private void finishVoice() {
+        stopRecognizer();
+        if (panel != null) panel.hideVoice();
+    }
+
+    private void stopRecognizer() {
+        if (recognizer != null) {
+            try { recognizer.cancel(); recognizer.destroy(); } catch (Exception ignored) {}
+            recognizer = null;
+        }
     }
 
     /** 🎤 / GIF: tạm nhường cho Sogou (giọng nói, GIF, biểu cảm) tới lần mở bàn phím sau. */

@@ -36,6 +36,9 @@ public final class KeyboardPanel extends LinearLayout {
         void onOpenSettings();
         void onUseSogou();       // micro / GIF: tạm nhường cho Sogou
         void onSettingsChanged();
+        void onGif(String asset, boolean share);   // share = gửi bằng chia sẻ thay vì dán
+        void onVoiceStart();
+        void onVoiceStop();
     }
 
     // Màu lấy từ giao diện đang chọn (Theme)
@@ -93,7 +96,7 @@ public final class KeyboardPanel extends LinearLayout {
     private TextView langBtn;
     private float keyTextPx;
 
-    private enum Mode { LETTERS, SYMBOLS, EMOJI, KAOMOJI, MENU, SETTINGS }
+    private enum Mode { LETTERS, SYMBOLS, EMOJI, KAOMOJI, GIF, MENU, SETTINGS, VOICE }
     private Mode mode = Mode.LETTERS;
     private boolean shift = false;
     private boolean capsLock = false;
@@ -132,10 +135,10 @@ public final class KeyboardPanel extends LinearLayout {
         top.addView(toolButton("⊞", v -> toggleMode(Mode.MENU)), toolParams());
         top.addView(toolButton("📋", v -> listener.onPaste()), toolParams());
         top.addView(toolButton("😊", v -> toggleMode(Mode.EMOJI)), toolParams());
-        top.addView(toolButton("GIF", v -> listener.onUseSogou()), toolParams());
+        top.addView(toolButton("GIF", v -> toggleMode(Mode.GIF)), toolParams());
         top.addView(toolButton("⚙", v -> toggleMode(Mode.SETTINGS)), toolParams());
         top.addView(new View(getContext()), new LayoutParams(0, 1, 1f));
-        top.addView(toolButton("🎤", v -> listener.onUseSogou()), toolParams());
+        top.addView(toolButton("🎤", v -> listener.onVoiceStart()), toolParams());
         top.addView(toolButton("⌄", v -> listener.onDone()), toolParams());
     }
 
@@ -186,11 +189,27 @@ public final class KeyboardPanel extends LinearLayout {
 
     // ---------------- dựng phím ----------------
 
+    private final java.util.List<android.graphics.drawable.AnimatedImageDrawable> playing = new java.util.ArrayList<>();
+
+    private void stopGifs() {
+        for (android.graphics.drawable.AnimatedImageDrawable a : playing) a.stop();
+        playing.clear();
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        stopGifs();
+    }
+
     private void buildKeys() {
+        stopGifs();
         keyArea.removeAllViews();
         if (mode == Mode.EMOJI || mode == Mode.KAOMOJI) { buildEmoji(); return; }
         if (mode == Mode.MENU) { buildMenu(); return; }
         if (mode == Mode.SETTINGS) { buildSettings(); return; }
+        if (mode == Mode.GIF) { buildGif(); return; }
+        if (mode == Mode.VOICE) { buildVoice(); return; }
         String[][] rows = mode == Mode.SYMBOLS ? SYMBOLS : LETTERS;
         boolean upper = mode == Mode.LETTERS && (shift || capsLock);
         int first = (mode == Mode.LETTERS && !numberRow) ? 1 : 0;
@@ -230,7 +249,7 @@ public final class KeyboardPanel extends LinearLayout {
         LinearLayout tabs = newRow();
         tabs.addView(tab("😀 Emoji", mode == Mode.EMOJI, v -> { mode = Mode.EMOJI; buildKeys(); }), weight(1f));
         tabs.addView(tab("(^_^) Kaomoji", mode == Mode.KAOMOJI, v -> { mode = Mode.KAOMOJI; buildKeys(); }), weight(1f));
-        tabs.addView(tab("GIF", false, v -> listener.onUseSogou()), weight(1f));
+        tabs.addView(tab("GIF", mode == Mode.GIF, v -> { mode = Mode.GIF; buildKeys(); }), weight(1f));
         keyArea.addView(tabs, new LayoutParams(LayoutParams.MATCH_PARENT, dp(32)));
 
         ScrollView sv = new ScrollView(getContext());
@@ -262,25 +281,129 @@ public final class KeyboardPanel extends LinearLayout {
         keyArea.addView(bottomRow(), rowParams());
     }
 
+    /** Bảng GIF riêng của VietFlip (vẽ sẵn trong app, không cần mạng). Chạm = dán, giữ = chia sẻ. */
+    private void buildGif() {
+        LinearLayout tabs = newRow();
+        tabs.addView(tab("😀 Emoji", false, v -> { mode = Mode.EMOJI; buildKeys(); }), weight(1f));
+        tabs.addView(tab("(^_^) Kaomoji", false, v -> { mode = Mode.KAOMOJI; buildKeys(); }), weight(1f));
+        tabs.addView(tab("GIF", true, v -> {}), weight(1f));
+        keyArea.addView(tabs, new LayoutParams(LayoutParams.MATCH_PARENT, dp(32)));
+
+        ScrollView sv = new ScrollView(getContext());
+        sv.setOverScrollMode(OVER_SCROLL_NEVER);
+        sv.setVerticalScrollBarEnabled(false);
+        LinearLayout grid = new LinearLayout(getContext());
+        grid.setOrientation(VERTICAL);
+        String[] names;
+        try { names = getContext().getAssets().list("gifs"); } catch (Exception e) { names = new String[0]; }
+        if (names == null) names = new String[0];
+        java.util.Arrays.sort(names);
+        int cols = 4;
+        int cell = Math.max(dp(56), (getWidth() > 0 ? getWidth() : dp(320)) / cols - dp(6));
+        for (int i = 0; i < names.length; i += cols) {
+            LinearLayout row = newRow();
+            for (int c = 0; c < cols; c++) {
+                if (i + c >= names.length) { row.addView(new View(getContext()), new LayoutParams(0, 1, 1f)); continue; }
+                final String asset = "gifs/" + names[i + c];
+                android.widget.ImageView iv = new android.widget.ImageView(getContext());
+                iv.setScaleType(android.widget.ImageView.ScaleType.FIT_CENTER);
+                iv.setPadding(dp(3), dp(3), dp(3), dp(3));
+                iv.setBackground(keyBackground(Color.TRANSPARENT));
+                try {
+                    android.graphics.drawable.Drawable dr = android.graphics.ImageDecoder.decodeDrawable(
+                            android.graphics.ImageDecoder.createSource(getContext().getAssets(), asset));
+                    iv.setImageDrawable(dr);
+                    if (dr instanceof android.graphics.drawable.AnimatedImageDrawable) {
+                        android.graphics.drawable.AnimatedImageDrawable a = (android.graphics.drawable.AnimatedImageDrawable) dr;
+                        a.start();
+                        playing.add(a);
+                    }
+                } catch (Exception ignored) {}
+                iv.setOnClickListener(v -> { tap(v); listener.onGif(asset, false); });
+                iv.setOnLongClickListener(v -> { tap(v); listener.onGif(asset, true); return true; });
+                row.addView(iv, new LayoutParams(0, cell, 1f));
+            }
+            grid.addView(row);
+        }
+        sv.addView(grid);
+        keyArea.addView(sv, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f));
+        keyArea.addView(bottomRow(), rowParams());
+    }
+
+    // ---------------- giọng nói ----------------
+
+    private TextView voiceText;
+    private View voiceDot;
+
+    /** Dịch vụ gọi khi bắt đầu nghe. */
+    public void showVoice() {
+        mode = Mode.VOICE;
+        buildKeys();
+    }
+
+    public void setVoiceText(String s, boolean listening) {
+        if (voiceText != null) voiceText.setText(s);
+        if (voiceDot != null) voiceDot.setAlpha(listening ? 1f : 0.4f);
+    }
+
+    public void hideVoice() {
+        if (mode == Mode.VOICE) { mode = Mode.LETTERS; buildKeys(); }
+    }
+
+    private void buildVoice() {
+        LinearLayout box = new LinearLayout(getContext());
+        box.setOrientation(VERTICAL);
+        box.setGravity(Gravity.CENTER);
+        TextView mic = new TextView(getContext());
+        mic.setText("🎤");
+        mic.setGravity(Gravity.CENTER);
+        mic.setTextSize(TypedValue.COMPLEX_UNIT_SP, 30);
+        GradientDrawable g = new GradientDrawable();
+        g.setShape(GradientDrawable.OVAL);
+        g.setColor(ACCENT);
+        mic.setBackground(g);
+        box.addView(mic, new LayoutParams(dp(76), dp(76)));
+        voiceDot = mic;
+        mic.animate().scaleX(1.12f).scaleY(1.12f).setDuration(600).withEndAction(new Runnable() {
+            boolean up = false;
+            @Override public void run() {
+                if (!mic.isAttachedToWindow()) return;
+                float s = up ? 1.12f : 1f; up = !up;
+                mic.animate().scaleX(s).scaleY(s).setDuration(600).withEndAction(this).start();
+            }
+        }).start();
+        voiceText = new TextView(getContext());
+        voiceText.setText("Đang nghe... hãy nói tiếng Việt");
+        voiceText.setTextColor(TEXT);
+        voiceText.setGravity(Gravity.CENTER);
+        voiceText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        voiceText.setPadding(dp(12), dp(12), dp(12), dp(4));
+        box.addView(voiceText);
+        keyArea.addView(box, new LayoutParams(LayoutParams.MATCH_PARENT, 0, 4f));
+        LinearLayout row = newRow();
+        row.addView(key("Dừng nói", ACCENT, v -> listener.onVoiceStop()), weight(1f));
+        keyArea.addView(row, rowParams());
+    }
+
     /** Menu ứng dụng (nút ⊞): các chức năng dạng ô lớn. */
     private void buildMenu() {
         String[][] items = {
                 {"⌨", "Kiểu gõ: " + methodLabel},
                 {"🌐", vietnamese ? "Tiếng Việt" : "English"},
-                {"😊", "Emoji"},
+                {"中", "Bàn phím Sogou"},
                 {"📋", "Dán"},
                 {"#", "Ký hiệu"},
-                {"🎤", "Giọng nói (Sogou)"},
+                {"🎤", "Giọng nói"},
                 {"⚙", "Cài đặt"},
                 {"⌄", "Ẩn bàn phím"},
         };
         View.OnClickListener[] actions = {
                 v -> { listener.onToggleMethod(); buildKeys(); },
                 v -> { listener.onToggleLanguage(); buildKeys(); },
-                v -> { mode = Mode.EMOJI; buildKeys(); },
+                v -> listener.onUseSogou(),
                 v -> { mode = Mode.LETTERS; buildKeys(); listener.onPaste(); },
                 v -> { mode = Mode.SYMBOLS; buildKeys(); },
-                v -> listener.onUseSogou(),
+                v -> listener.onVoiceStart(),
                 v -> { mode = Mode.SETTINGS; buildKeys(); },
                 v -> listener.onDone(),
         };
@@ -463,7 +586,7 @@ public final class KeyboardPanel extends LinearLayout {
         last.addView(langBtn, weight(1f));
         last.addView(key(",", KEY, v -> listener.onChar(',')), weight(0.8f));
         last.addView(key("dấu cách", KEY, v -> listener.onChar(' ')), weight(3.5f));
-        if (mode == Mode.EMOJI || mode == Mode.KAOMOJI) last.addView(backspaceKey(), weight(1.2f));
+        if (mode == Mode.EMOJI || mode == Mode.KAOMOJI || mode == Mode.GIF) last.addView(backspaceKey(), weight(1.2f));
         else last.addView(key(".", KEY, v -> listener.onChar('.')), weight(0.8f));
         last.addView(key("Xong", ACCENT, v -> listener.onDone()), weight(1.6f));
         return last;
