@@ -169,7 +169,7 @@ public class MainActivity extends AppCompatActivity {
         til.addView(et);
         list.addView(til);
 
-        TextView about = text("VietFlipKey 2.1 · chỉ dùng mạng để tải GIF từ GIPHY, không gửi chữ bạn gõ đi đâu", 12,
+        TextView about = text("VietFlipKey 2.2 · chỉ dùng mạng để tải GIF từ GIPHY, không gửi chữ bạn gõ đi đâu", 12,
                 color(com.google.android.material.R.attr.colorOnSurfaceVariant));
         about.setGravity(Gravity.CENTER);
         about.setPadding(0, dp(20), 0, 0);

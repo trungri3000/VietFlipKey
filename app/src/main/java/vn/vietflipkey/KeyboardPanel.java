@@ -155,8 +155,24 @@ public final class KeyboardPanel extends LinearLayout {
     public void setAutoShift(boolean want) {
         if (capsLock || mode != Mode.LETTERS || shift == want) return;
         shift = want;
-        buildKeys();
+        applyShiftLabels();
     }
+
+    /** Đổi chữ hoa/thường trên phím mà không dựng lại cả bàn phím (gõ không bị khựng). */
+    private void applyShiftLabels() {
+        boolean up = letterMode() && (shift || capsLock);
+        for (TextView k : letterKeys) {
+            String b = (String) k.getTag();
+            k.setText(up ? b.toUpperCase() : b);
+        }
+        if (shiftKey != null) {
+            shiftKey.setText(capsLock ? "⇪" : "⇧");
+            shiftKey.setTextColor(shift || capsLock ? ACCENT : TEXT);
+        }
+    }
+
+    private final java.util.List<TextView> letterKeys = new java.util.ArrayList<>();
+    private TextView shiftKey;
 
     // ---------------- API ----------------
 
@@ -212,6 +228,8 @@ public final class KeyboardPanel extends LinearLayout {
         if (mode == Mode.GIF) { buildGif(); return; }
         if (mode == Mode.VOICE) { buildVoice(); return; }
         if (mode == Mode.GIF_SEARCH) keyArea.addView(searchRow(), new LayoutParams(LayoutParams.MATCH_PARENT, dp(40)));
+        letterKeys.clear();
+        shiftKey = null;
         String[][] rows = mode == Mode.SYMBOLS ? SYMBOLS : LETTERS;
         boolean upper = letterMode() && (shift || capsLock);
         int first = (mode == Mode.GIF_SEARCH || (mode == Mode.LETTERS && !numberRow)) ? 1 : 0;
@@ -224,16 +242,23 @@ public final class KeyboardPanel extends LinearLayout {
                     onShift();
                 });
                 if (shift || capsLock) sh.setTextColor(ACCENT);
+                if (mode != Mode.SYMBOLS) shiftKey = sh;
                 row.addView(sh, weight(1.5f));
             }
             for (String s : rows[r]) {
-                String label = upper ? s.toUpperCase() : s;
-                row.addView(key(label, KEY, v -> {
+                final char base = s.charAt(0);
+                TextView k = key(upper ? s.toUpperCase() : s, KEY, v -> {
+                    boolean up = letterMode() && (shift || capsLock);
                     boolean was = shift && !capsLock;
                     if (was) shift = false;
-                    emitChar(label.charAt(0));   // dịch vụ có thể bật lại shift (đầu câu)
-                    if (was && !shift) buildKeys();
-                }), weight(1f));
+                    emitChar(up ? Character.toUpperCase(base) : base);
+                    if (was && !shift) applyShiftLabels();
+                });
+                if (mode != Mode.SYMBOLS && Character.isLetter(base)) {
+                    k.setTag(s);
+                    letterKeys.add(k);
+                }
+                row.addView(k, weight(1f));
             }
             if (r == 3) row.addView(backspaceKey(), weight(1.5f));
             keyArea.addView(row, rowParams());
@@ -827,7 +852,7 @@ public final class KeyboardPanel extends LinearLayout {
         else if (capsLock) { capsLock = false; shift = false; }
         else shift = !shift;
         lastShiftTap = now;
-        buildKeys();
+        applyShiftLabels();
     }
 
     // ---------------- phím ----------------

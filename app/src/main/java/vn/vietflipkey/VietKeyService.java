@@ -46,18 +46,22 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private static final int ANIM_OUT_MS = 260;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
-    private final VietEngine engine = new VietEngine();
 
-    // Luồng nền để điền chữ: gõ nhanh không bị khựng vì chờ app kia phản hồi
+    // Luồng nền xử lý phím: đọc ô nhập thật, sửa quanh con trỏ, ghi lại (xem Composer)
     private HandlerThread ioThread;
     private Handler io;
-    private final Object pendingLock = new Object();
-    private String pendingText;
-    private AccessibilityNodeInfo pendingTarget;
-    private volatile boolean directOk = true;
+    private final Composer composer = new Composer();          // chỉ dùng trên luồng nền
+    private final java.util.concurrent.ConcurrentLinkedQueue<Composer.Event> keyQueue =
+            new java.util.concurrent.ConcurrentLinkedQueue<>();
+    private final java.util.concurrent.atomic.AtomicBoolean drainScheduled =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
+    private final java.util.concurrent.atomic.AtomicLong seq = new java.util.concurrent.atomic.AtomicLong();
+    private volatile long lastEnqueuedSeq = 0;
+    private volatile AccessibilityNodeInfo ioTarget;            // bản riêng của luồng nền
+    private long lastFailToast = 0;
+    private boolean vietnamese = true;
 
-    private AccessibilityNodeInfo target;
-    private String baseText = "";
+    private AccessibilityNodeInfo target;                       // dùng trên luồng giao diện
 
     private int overlayDisplay = -1;
     private WindowManager wm;
@@ -73,9 +77,10 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private long suppressUntil = 0;
 
     /** Ô nhập đã từng nằm phía trên bàn phím (app có đẩy lên) - dùng để phát hiện Sogou vừa đóng. */
-    private boolean fieldWasAbove = false;
-    private boolean quickPending = false;
-    private final Rect tmpRect = new Rect();
+    private volatile boolean fieldWasAbove = false;
+    private volatile boolean quickPending = false;
+    private volatile int panelTopY = -1;
+    private int belowCount = 0;                                  // chỉ dùng trên luồng nền
     private final Runnable quickCheck = this::quickCheck;
 
     private final Runnable sync = this::sync;
@@ -125,9 +130,9 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         if (type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED
                 || type == AccessibilityEvent.TYPE_VIEW_TEXT_SELECTION_CHANGED) {
             // Bố cục app thay đổi: kiểm tra nhanh xem Sogou đã đóng chưa (ô nhập tụt xuống)
-            if (panel != null && !quickPending) {
+            if (panel != null && !quickPending && io != null) {
                 quickPending = true;
-                handler.postDelayed(quickCheck, 30);
+                io.postDelayed(quickCheck, 40);
             }
             if (panel != null || type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED) return;
         }
@@ -147,19 +152,32 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         else handler.postDelayed(sync, 40);
     }
 
-    /** Phát hiện Sogou đã đóng ngay khi ô nhập tụt xuống, không chờ hệ thống báo cửa sổ đóng. */
+    /**
+     * Phát hiện Sogou đã đóng ngay khi ô nhập tụt xuống, không chờ hệ thống báo cửa sổ đóng.
+     * Chạy trên luồng nền; phải thấy ô nhập tụt xuống 2 lần liên tiếp mới ẩn (tránh ẩn nhầm).
+     */
     private void quickCheck() {
         quickPending = false;
-        if (panel == null || target == null || panelLp == null) return;
+        AccessibilityNodeInfo n = ioTarget;
+        int top = panelTopY;
+        if (n == null || top < 0) return;
+        Rect r = new Rect();
         try {
-            if (!target.refresh() || !target.isFocused()) { closedByApp(); return; }
-            target.getBoundsInScreen(tmpRect);
+            if (!n.refresh()) return;
+            n.getBoundsInScreen(r);
         } catch (Exception e) { return; }
-        int top = panelLp.y;
-        if (tmpRect.bottom <= top + dp(4)) {
+        if (r.bottom <= top + dp(4)) {
             fieldWasAbove = true;
-        } else if (fieldWasAbove && tmpRect.top >= top - dp(4)) {
-            closedByApp();
+            belowCount = 0;
+        } else if (fieldWasAbove && r.top >= top - dp(4)) {
+            if (++belowCount >= 2) {
+                belowCount = 0;
+                handler.post(() -> { if (panel != null) closedByApp(); });
+            } else {
+                io.postDelayed(quickCheck, 80);
+            }
+        } else {
+            belowCount = 0;
         }
     }
 
@@ -195,8 +213,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         }
         AccessibilityNodeInfo f = (target != null && panel != null) ? refreshed(target) : null;
         if (f == null || !f.isFocused()) f = findInputFocus();
-        if (f == null || !f.isEditable() || isOwn(f)) {
-            hidePanel(true);
+        if (f == null || !f.isEditable() || isOwn(f) || f.isPassword()) {
+            hidePanel(true);       // ô mật khẩu: để Sogou gõ
             return;
         }
         if (panel == null || target == null || !f.equals(target)) startEditing(f);
@@ -208,30 +226,29 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         try { return n.refresh() ? n : null; } catch (Exception e) { return null; }
     }
 
-    /** Ô nhập mới (hoặc mở lại): lấy chữ đang có làm gốc. */
+    /** Ô nhập mới (hoặc mở lại bàn phím): không chụp lại nội dung, chỉ đổi ô đích và bỏ từ đang gõ. */
+    @SuppressWarnings("deprecation")
     private void startEditing(AccessibilityNodeInfo f) {
         target = f;
         fieldWasAbove = false;
-        CharSequence t = f.getText();
-        baseText = (t == null || f.isShowingHintText()) ? "" : t.toString();
-        directOk = true;
-        engine.reset();
-        engine.setMethod(Prefs.method(this));
-        engine.setVietnamese(true);
-        applyEngineSettings();
+        ioTarget = AccessibilityNodeInfo.obtain(f);
+        applyComposerSettings();
+        enqueue(Composer.Event.reset(seq.incrementAndGet()));
     }
 
-    private void applyEngineSettings() {
-        engine.setAutoRestore(Prefs.autoRestore(this));
-        engine.setModernTone(Prefs.modernTone(this));
+    private void applyComposerSettings() {
+        composer.method = Prefs.method(this);
+        composer.autoRestore = Prefs.autoRestore(this);
+        composer.doubleSpace = Prefs.doubleSpace(this);
+        composer.vietnamese = vietnamese;
+        VietEngine.modernTone = Prefs.modernTone(this);
     }
 
     /** Tự viết hoa: bật shift khi con trỏ ở đầu ô nhập hoặc sau . ! ? và dấu cách. */
-    private void updateAutoShift() {
-        if (panel == null) return;
-        if (!Prefs.autoCap(this)) { panel.setAutoShift(false); return; }
-        if (engine.hasPendingWord()) { panel.setAutoShift(false); return; }
-        String text = baseText + engine.getText();
+    private void updateAutoShift(Composer.Result r) {
+        if (panel == null || r == null || r.beforeCursor == null) return;
+        if (!Prefs.autoCap(this) || r.composing) { panel.setAutoShift(false); return; }
+        String text = r.beforeCursor;
         boolean want;
         int n = text.length();
         if (text.trim().isEmpty()) want = true;
@@ -242,6 +259,91 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             want = i >= 0 && ".!?".indexOf(text.charAt(i)) >= 0;
         } else want = false;
         panel.setAutoShift(want);
+    }
+
+    // ---------------- hàng đợi phím (luồng nền) ----------------
+
+    private void enqueue(Composer.Event e) {
+        if (io == null) return;
+        keyQueue.add(e);
+        lastEnqueuedSeq = e.seq;
+        if (drainScheduled.compareAndSet(false, true)) io.post(this::drain);
+    }
+
+    /** Lấy hết phím đang chờ, áp dụng vào ô nhập trong một lượt. */
+    private void drain() {
+        drainScheduled.set(false);
+        java.util.List<Composer.Event> batch = new java.util.ArrayList<>();
+        Composer.Event e;
+        while ((e = keyQueue.poll()) != null) batch.add(e);
+        if (batch.isEmpty()) return;
+        final long lastSeq = batch.get(batch.size() - 1).seq;
+        AccessibilityNodeInfo n = ioTarget;
+        if (n == null) return;
+        Composer.Result r;
+        try {
+            r = composer.apply(new NodeField(n), batch);
+            if (!r.ok) {
+                // Ô nhập có thể vừa được app tạo lại (vd sau khi gửi tin): tìm lại rồi thử lại một lần
+                AccessibilityNodeInfo fresh = findInputFocus();
+                if (fresh != null && fresh.isEditable() && !fresh.isPassword() && !isOwn(fresh)) {
+                    ioTarget = fresh;
+                    r = composer.apply(new NodeField(fresh), batch);
+                }
+            }
+        } catch (Exception ex) {
+            Log.e(TAG, "drain", ex);
+            composer.clearComposing();
+            r = new Composer.Result(false, null, false);
+        }
+        final Composer.Result res = r;
+        handler.post(() -> afterDrain(res, lastSeq));
+    }
+
+    private void afterDrain(Composer.Result r, long lastSeq) {
+        if (!r.ok) {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (panel != null && now - lastFailToast > 5000) {
+                lastFailToast = now;
+                toast("Chưa điền được chữ vào ô này. Chạm lại vào ô nhập rồi gõ tiếp.");
+            }
+            return;
+        }
+        if (lastSeq < lastEnqueuedSeq) return;   // còn phím mới đang chờ: đợi kết quả sau
+        updateAutoShift(r);
+    }
+
+    /** Ô nhập thật của app, đọc/ghi qua dịch vụ trợ năng. */
+    private static final class NodeField implements Composer.Field {
+        private final AccessibilityNodeInfo n;
+        NodeField(AccessibilityNodeInfo n) { this.n = n; }
+
+        @Override public Composer.Snapshot read() {
+            if (!n.refresh()) return null;
+            CharSequence t = n.getText();
+            String text = t == null ? "" : t.toString();
+            int a = n.getTextSelectionStart(), b = n.getTextSelectionEnd();
+            if (n.isShowingHintText()) text = "";
+            else {
+                CharSequence h = n.getHintText();
+                if (h != null && text.contentEquals(h) && a <= 0 && b <= 0) text = "";
+            }
+            if (text.isEmpty()) { a = 0; b = 0; }
+            return new Composer.Snapshot(text, a, b);
+        }
+
+        @Override public boolean write(String text, int cursor) {
+            Bundle args = new Bundle();
+            args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+            if (!n.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false;
+            if (cursor != text.length()) {
+                Bundle sel = new Bundle();
+                sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, cursor);
+                sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, cursor);
+                n.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
+            }
+            return true;
+        }
     }
 
     private Ime findIme() {
@@ -367,6 +469,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             panelLp = lp;
             try { wm.updateViewLayout(p, lp); } catch (Exception ignored) {}
             p.setAlpha(1f);
+            panelTopY = lp.y;
             p.animate().translationY(0).setDuration(ANIM_IN_MS)
                     .setInterpolator(new DecelerateInterpolator()).start();
             handler.removeCallbacks(poll);
@@ -386,8 +489,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             cachedPanel = p;
             cachedW = r.width();
             cachedH = r.height();
-            p.setMethodLabel(engine.getMethod() == VietEngine.TELEX ? "Telex" : "VNI");
-            p.setVietnamese(engine.isVietnamese());
+            p.setMethodLabel(Prefs.method(this) == VietEngine.VNI ? "VNI" : "Telex");
+            p.setVietnamese(vietnamese);
             p.animate().cancel();
             p.setAlpha(1f);
             p.setTranslationY(r.height());
@@ -396,8 +499,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             panelLp = lp;
             p.animate().translationY(0).setDuration(ANIM_IN_MS)
                     .setInterpolator(new DecelerateInterpolator()).start();
+            panelTopY = lp.y;
             Log.i(TAG, "panel shown ime=" + ime.bounds + " -> " + r);
-            updateAutoShift();
             handler.removeCallbacks(poll);
             handler.postDelayed(poll, 1000);
             return;
@@ -406,6 +509,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                 && panelLp.width == lp.width && panelLp.height == lp.height) return;
         lp.type = panelLp != null ? panelLp.type : lp.type;
         panelLp = lp;
+        panelTopY = lp.y;
         cachedW = r.width();
         cachedH = r.height();
         panel.resizeFor(r.width(), r.height());
@@ -420,8 +524,9 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     private void hidePanel(int durationMs) {
         stopRecognizer();
         handler.removeCallbacks(poll);
-        handler.removeCallbacks(quickCheck);
+        if (io != null) io.removeCallbacks(quickCheck);
         quickPending = false;
+        panelTopY = -1;
         final KeyboardPanel p = panel;
         final WindowManager w = wm;
         panel = null;
@@ -480,86 +585,41 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     // ---------------- KeyboardPanel.Listener ----------------
 
-    private long lastSpaceAt = 0;
-
     @Override
     public void onChar(char c) {
-        if (c == ' ' && Prefs.doubleSpace(this) && doubleSpacePeriod()) {
-            lastSpaceAt = 0;
-            push();
-            return;
-        }
-        engine.type(c);
-        lastSpaceAt = c == ' ' ? android.os.SystemClock.uptimeMillis() : 0;
-        push();
-    }
-
-    /** Nhấn đúp dấu cách: "chào " + " " -> "chào. " */
-    private boolean doubleSpacePeriod() {
-        if (lastSpaceAt == 0 || android.os.SystemClock.uptimeMillis() - lastSpaceAt > 450) return false;
-        String text = baseText + engine.getText();
-        int n = text.length();
-        if (n < 2 || text.charAt(n - 1) != ' ' || !Character.isLetterOrDigit(text.charAt(n - 2))) return false;
-        if (engine.getText().endsWith(" ")) {
-            engine.backspace();
-            engine.typeText(". ");
-        } else if (engine.isEmpty()) {
-            baseText = baseText.substring(0, baseText.length() - 1) + ". ";
-        } else {
-            return false;
-        }
-        return true;
+        enqueue(Composer.Event.ch(c, android.os.SystemClock.uptimeMillis(), seq.incrementAndGet()));
     }
 
     @Override
     public void onText(String s) {
-        engine.typeText(s);
-        push();
+        enqueue(Composer.Event.text(s, false, seq.incrementAndGet()));
     }
 
     @Override
     public void onBackspace() {
-        lastSpaceAt = 0;
-        if (!engine.backspace() && !baseText.isEmpty()) {
-            int n = baseText.length();
-            while (n > 0 && baseText.charAt(n - 1) == '️') n--;
-            baseText = baseText.substring(0, baseText.offsetByCodePoints(n, -1));
-        }
-        push();
+        enqueue(Composer.Event.backspace(seq.incrementAndGet()));
     }
 
     /** Xong: đóng Sogou (phím Back); VietFlip trượt xuống cùng lúc. */
     @Override
     public void onDone() {
-        if (!directOk) {
-            String text = engine.getText();
-            if (!text.isEmpty()) {
-                ClipboardManager cm = getSystemService(ClipboardManager.class);
-                cm.setPrimaryClip(ClipData.newPlainText("VietFlipKey", text));
-                toast("Đã chép chữ. Nhấn giữ ô nhập rồi chọn Dán.");
-            }
-        }
         suppressUntil = android.os.SystemClock.uptimeMillis() + 700;
         // Gửi Back trước để Sogou và app bắt đầu hạ xuống cùng lúc với VietFlip
         if (panel != null) performGlobalAction(GLOBAL_ACTION_BACK);
         hidePanel(true);
     }
 
-    /** 📋: nhờ app tự dán từ bộ nhớ tạm, rồi đồng bộ lại chữ gốc. */
+    /** 📋: nhờ app tự dán từ bộ nhớ tạm (chạy sau các phím đang chờ). */
     @Override
     public void onPaste() {
-        final AccessibilityNodeInfo t = target;
-        if (t == null || io == null) return;
+        if (io == null) return;
         io.post(() -> {
-            boolean ok = t.performAction(AccessibilityNodeInfo.ACTION_PASTE);
-            handler.post(() -> {
-                if (!ok) { toast("App này không cho dán từ bàn phím."); return; }
-                if (target != t) return;
-                t.refresh();
-                CharSequence txt = t.getText();
-                baseText = (txt == null || t.isShowingHintText()) ? "" : txt.toString();
-                engine.reset();
-            });
+            AccessibilityNodeInfo n = ioTarget;
+            if (n == null) return;
+            composer.clearComposing();
+            boolean ok;
+            try { ok = n.performAction(AccessibilityNodeInfo.ACTION_PASTE); } catch (Exception e) { ok = false; }
+            if (!ok) handler.post(() -> toast("App này không cho dán từ bàn phím."));
         });
     }
 
@@ -582,8 +642,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
     /** Người dùng đổi cài đặt trong bàn phím. */
     @Override
     public void onSettingsChanged() {
-        applyEngineSettings();
-        updateAutoShift();
+        applyComposerSettings();
+        enqueue(Composer.Event.reset(seq.incrementAndGet()));   // tính lại tự viết hoa
     }
 
     // ---------------- GIF riêng ----------------
@@ -637,7 +697,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
      * share = true: gửi thẳng bằng chia sẻ vào app đang mở.
      */
     private void insertGifFile(java.io.File f, boolean share) {
-        final AccessibilityNodeInfo t = target;
+        final AccessibilityNodeInfo t = ioTarget;
         if (t == null || io == null) return;
         android.net.Uri uri;
         try {
@@ -654,7 +714,8 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         ClipData clip = new ClipData("GIF", new String[]{"image/gif"}, new ClipData.Item(uri));
         getSystemService(ClipboardManager.class).setPrimaryClip(clip);
         final android.net.Uri u = uri;
-        io.post(() -> {
+        io.post(() -> { try {
+            composer.clearComposing();
             t.refresh();
             CharSequence before = t.getText();
             boolean ok = t.performAction(AccessibilityNodeInfo.ACTION_PASTE);
@@ -676,7 +737,10 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
                     toast("Đã dán GIF. Nếu app không hiện ảnh, nhấn giữ GIF để gửi bằng chia sẻ.");
                 }
             });
-        });
+        } catch (Exception ex) {
+            Log.e(TAG, "gif paste", ex);
+            handler.post(() -> shareGif(u, pkg));
+        } });
     }
 
     private boolean gifHintShown = false;
@@ -742,11 +806,7 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
             @Override public void onResults(Bundle b) {
                 java.util.ArrayList<String> r = b.getStringArrayList(android.speech.SpeechRecognizer.RESULTS_RECOGNITION);
                 if (r != null && !r.isEmpty() && !r.get(0).trim().isEmpty()) {
-                    String text = r.get(0).trim();
-                    String cur = baseText + engine.getText();
-                    if (!cur.isEmpty() && !cur.endsWith(" ")) text = " " + text;
-                    engine.typeText(text);
-                    push();
+                    enqueue(Composer.Event.text(r.get(0).trim(), true, seq.incrementAndGet()));
                 }
                 finishVoice();
             }
@@ -800,53 +860,19 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
 
     @Override
     public void onToggleMethod() {
-        int m = engine.getMethod() == VietEngine.TELEX ? VietEngine.VNI : VietEngine.TELEX;
-        engine.setMethod(m);
+        int m = Prefs.method(this) == VietEngine.TELEX ? VietEngine.VNI : VietEngine.TELEX;
         Prefs.get(this).edit().putInt(Prefs.METHOD, m).apply();
+        applyComposerSettings();
+        enqueue(Composer.Event.reset(seq.incrementAndGet()));
         if (panel != null) panel.setMethodLabel(m == VietEngine.TELEX ? "Telex" : "VNI");
     }
 
     @Override
     public void onToggleLanguage() {
-        engine.setVietnamese(!engine.isVietnamese());
-        if (panel != null) panel.setVietnamese(engine.isVietnamese());
-    }
-
-    /** Gửi chữ sang luồng nền; nếu gõ nhanh thì chỉ gửi bản mới nhất. */
-    private void push() {
-        updateAutoShift();
-        if (!directOk || target == null || io == null) return;
-        String full = baseText + engine.getText();
-        boolean schedule;
-        synchronized (pendingLock) {
-            schedule = pendingText == null;
-            pendingText = full;
-            pendingTarget = target;
-        }
-        if (schedule) io.post(this::flush);
-    }
-
-    private void flush() {
-        String full;
-        AccessibilityNodeInfo t;
-        synchronized (pendingLock) {
-            full = pendingText;
-            t = pendingTarget;
-            pendingText = null;
-        }
-        if (full == null || t == null) return;
-        Bundle args = new Bundle();
-        args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, full);
-        boolean ok = t.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args);
-        if (ok) {
-            Bundle sel = new Bundle();
-            sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, full.length());
-            sel.putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, full.length());
-            t.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, sel);
-        } else {
-            directOk = false;
-            handler.post(() -> toast("App này không cho điền trực tiếp. Gõ xong bấm Xong để chép rồi dán."));
-        }
+        vietnamese = !vietnamese;
+        applyComposerSettings();
+        enqueue(Composer.Event.reset(seq.incrementAndGet()));
+        if (panel != null) panel.setVietnamese(vietnamese);
     }
 
     private void toast(String s) {
