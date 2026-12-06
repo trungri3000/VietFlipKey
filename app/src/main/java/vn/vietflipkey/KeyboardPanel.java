@@ -35,6 +35,7 @@ public final class KeyboardPanel extends LinearLayout {
         void onPaste();
         void onOpenSettings();
         void onUseSogou();       // micro / GIF: tạm nhường cho Sogou
+        void onDisableForBanking();   // tắt hẳn dịch vụ để dùng app ngân hàng
         void onSettingsChanged();
         void onGif(String asset, boolean share);   // share = gửi bằng chia sẻ thay vì dán
         void onGifUrl(Giphy.Gif gif, boolean share);
@@ -621,7 +622,7 @@ public final class KeyboardPanel extends LinearLayout {
                 {"#", "Ký hiệu"},
                 {"🎤", "Giọng nói"},
                 {"⚙", "Cài đặt"},
-                {"⌄", "Ẩn bàn phím"},
+                {"🏦", "Tắt cho ngân hàng"},
         };
         View.OnClickListener[] actions = {
                 v -> { listener.onToggleMethod(); buildKeys(); },
@@ -631,7 +632,7 @@ public final class KeyboardPanel extends LinearLayout {
                 v -> { mode = Mode.SYMBOLS; buildKeys(); },
                 v -> listener.onVoiceStart(),
                 v -> { mode = Mode.SETTINGS; buildKeys(); },
-                v -> listener.onDone(),
+                v -> listener.onDisableForBanking(),
         };
         for (int r = 0; r < 2; r++) {
             LinearLayout row = newRow();

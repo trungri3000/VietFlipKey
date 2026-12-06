@@ -150,6 +150,15 @@ public class MainActivity extends AppCompatActivity {
         g4.addView(row("⭐", "#E6F4EA", "Sticker riêng của VietFlip",
                 "16 sticker có sẵn, không cần mạng (thẻ ⭐ VietFlip trong bảng GIF)", null, null));
 
+        section(list, "Ngân hàng");
+        LinearLayout gb = group(list);
+        gb.addView(row("🏦", "#FEF7E0", "Dùng app ngân hàng",
+                "App ngân hàng chặn khi dịch vụ trợ năng đang bật. Mở bàn phím, bấm ⊞ → 🏦 Tắt cho ngân hàng, rồi dùng ngân hàng.",
+                null, null));
+        gb.addView(row("⚡", "#E6F4EA", "Phím tắt bật/tắt nhanh",
+                "Đặt phím tắt để giữ 2 phím âm lượng là bật/tắt VietFlipKey — bật lại sau khi xong ngân hàng", null,
+                v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))));
+
         section(list, "Nâng cao");
         LinearLayout g5 = group(list);
         g5.addView(switchRow("📱", "#E8F0FE", "Chỉ dùng ở màn hình ngoài",
@@ -169,7 +178,7 @@ public class MainActivity extends AppCompatActivity {
         til.addView(et);
         list.addView(til);
 
-        TextView about = text("VietFlipKey 2.2 · chỉ dùng mạng để tải GIF từ GIPHY, không gửi chữ bạn gõ đi đâu", 12,
+        TextView about = text("VietFlipKey 2.3 · chỉ dùng mạng để tải GIF từ GIPHY, không gửi chữ bạn gõ đi đâu", 12,
                 color(com.google.android.material.R.attr.colorOnSurfaceVariant));
         about.setGravity(Gravity.CENTER);
         about.setPadding(0, dp(20), 0, 0);

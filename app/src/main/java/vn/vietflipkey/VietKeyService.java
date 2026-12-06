@@ -858,6 +858,20 @@ public class VietKeyService extends AccessibilityService implements KeyboardPane
         hidePanel(true);
     }
 
+    /**
+     * 🏦 Tắt cho ngân hàng: tắt hẳn dịch vụ trợ năng để app ngân hàng chạy được.
+     * App ngân hàng chặn khi có dịch vụ trợ năng đang bật, nên chỉ tắt hẳn mới dùng được.
+     * Bật lại bằng phím tắt trợ năng (giữ 2 phím âm lượng) hoặc trong Cài đặt → Trợ năng.
+     */
+    @Override
+    public void onDisableForBanking() {
+        hidePanel(false);
+        toast("VietFlipKey đã tắt. Mở lại bằng phím tắt trợ năng (giữ 2 phím âm lượng) hoặc Cài đặt → Trợ năng.");
+        handler.postDelayed(() -> {
+            try { disableSelf(); } catch (Exception ex) { Log.e(TAG, "disableSelf", ex); }
+        }, 300);
+    }
+
     @Override
     public void onToggleMethod() {
         int m = Prefs.method(this) == VietEngine.TELEX ? VietEngine.VNI : VietEngine.TELEX;
