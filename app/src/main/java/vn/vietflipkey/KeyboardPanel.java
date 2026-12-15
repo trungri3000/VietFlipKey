@@ -950,7 +950,11 @@ public final class KeyboardPanel extends LinearLayout {
         GradientDrawable mask = new GradientDrawable();
         mask.setColor(Color.WHITE);
         mask.setCornerRadius(dp(6));
-        return new RippleDrawable(ColorStateList.valueOf(PRESSED), bg, mask);
+        RippleDrawable rd = new RippleDrawable(ColorStateList.valueOf(PRESSED), bg, mask);
+        // Vùng chạm của phím phủ kín tới sát phím bên cạnh (không còn khe chết);
+        // khe nhìn thấy chỉ là phần nền được thụt vào, còn cả ô vẫn ăn chạm.
+        int in = dp(2);
+        return new android.graphics.drawable.InsetDrawable(rd, in, in, in, in);
     }
 
     private LinearLayout newRow() {
@@ -964,10 +968,9 @@ public final class KeyboardPanel extends LinearLayout {
     }
 
     private LayoutParams weight(float w) {
-        LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, w);
-        int m = dp(2);
-        lp.setMargins(m, m, m, m);
-        return lp;
+        // Không đặt lề: các phím liền sát nhau nên không có khe chết; khe nhìn thấy
+        // do nền phím (keyBackground) tự thụt vào tạo ra.
+        return new LayoutParams(0, LayoutParams.MATCH_PARENT, w);
     }
 
     private int dp(float v) {
